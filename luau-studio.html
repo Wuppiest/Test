@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Luau Studio</title>
+<style>
+  :root {
+    --bg: #0d0f13;
+    --panel: #13161b;
+    --panel-2: #171b21;
+    --line: #22272f;
+    --line-2: #2c323c;
+    --text: #e4e7eb;
+    --muted: #868f9c;
+    --faint: #5a626e;
+    --accent: #5b8cff;
+    --accent-soft: rgba(91, 140, 255, .14);
+    --ok: #3ecf8e;
+    --warn: #f2b84b;
+    --err: #ff6b6b;
+    --radius: 10px;
+    --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text); font: 13px/1.45 var(--sans); overflow: hidden; }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+  /* ---------- Layout ---------- */
+  .app {
+    display: grid; height: 100vh;
+    grid-template-columns: 56px auto 1fr;
+    grid-template-rows: 48px 1fr 26px;
+    grid-template-areas: "top top top" "rail side main" "status status status";
+  }
+  .top { grid-area: top; display: flex; align-items: center; gap: 14px; padding: 0 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .rail { grid-area: rail; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 0; border-right: 1px solid var(--line); background: var(--panel); }
+  .side { grid-area: side; width: 240px; border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  .side.hidden { display: none; }
+  .main { grid-area: main; display: grid; gap: 8px; padding: 8px; min-height: 0; min-width: 0;
+    grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 170px;
+    grid-template-areas: "editor preview" "output output"; }
+  .main.no-preview { grid-template-areas: "editor editor" "output output"; }
+  .main.no-output { grid-template-rows: 1fr 0; }
+  .main.no-output .output { display: none; }
+  .main.no-preview .preview { display: none; }
+  .status { grid-area: status; display: flex; align-items: center; gap: 16px; padding: 0 14px; border-top: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 11.5px; }
+  .status .sp { flex: 1; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: inline-block; margin-right: 6px; }
+
+  /* ---------- Top bar ---------- */
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 600; letter-spacing: .2px; }
+  .logo { width: 24px; height: 24px; border-radius: 7px; background: linear-gradient(135deg, var(--accent), #8f6bff); display: grid; place-items: center; }
+  .logo svg { width: 14px; height: 14px; stroke: #fff; stroke-width: 2.2; }
+  .sep { width: 1px; height: 20px; background: var(--line-2); }
+  .project { color: var(--muted); padding: 4px 8px; border-radius: 6px; outline: none; min-width: 60px; }
+  .project:hover, .project:focus { background: var(--panel-2); color: var(--text); }
+  .grow { flex: 1; }
+  .btn { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel-2); transition: background .15s, border-color .15s; }
+  .btn:hover { background: #1d222a; border-color: #39404b; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
+  .btn.primary:hover { background: #6e9aff; }
+  .btn svg { width: 14px; height: 14px; }
+  .kbd { font: 10.5px var(--mono); color: rgba(255,255,255,.7); padding: 1px 5px; border-radius: 4px; background: rgba(255,255,255,.14); }
+  .icon-btn { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; color: var(--muted); }
+  .icon-btn:hover { background: var(--panel-2); color: var(--text); }
+
+  /* ---------- Rail ---------- */
+  .rail-btn { position: relative; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 9px; color: var(--muted); transition: background .15s, color .15s; }
+  .rail-btn:hover { background: var(--panel-2); color: var(--text); }
+  .rail-btn.on { color: var(--accent); background: var(--accent-soft); }
+  .rail-btn.planned { color: var(--faint); }
+  .rail-btn.planned::after { content: ""; position: absolute; right: 7px; top: 7px; width: 5px; height: 5px; border-radius: 50%; background: var(--warn); opacity: .8; }
+  .rail-btn svg { width: 18px; height: 18px; }
+  .rail-btn .tip { position: absolute; left: 46px; white-space: nowrap; background: #000; color: #fff; font-size: 11.5px; padding: 4px 8px; border-radius: 6px; opacity: 0; pointer-events: none; transform: translateX(-4px); transition: .12s; z-index: 20; }
+  .rail-btn:hover .tip { opacity: 1; transform: none; }
+  .rail-div { width: 22px; height: 1px; background: var(--line-2); margin: 6px 0; }
+  .rail .push { flex: 1; }
+
+  /* ---------- Panels ---------- */
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
+  .panel-head { height: 38px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--line); }
+  .panel-title { font-size: 11.5px; font-weight: 600; letter-spacing: .6px; text-transform: uppercase; color: var(--muted); }
+  .panel-head .grow { flex: 1; }
+  .badge { font-size: 10.5px; padding: 2px 7px; border-radius: 20px; background: var(--panel-2); color: var(--muted); border: 1px solid var(--line-2); }
+  .editor-pane { grid-area: editor; }
+  .preview { grid-area: preview; }
+  .output { grid-area: output; }
+
+  /* ---------- Explorer ---------- */
+  .side .panel-head { border-radius: 0; }
+  .tree { flex: 1; overflow: auto; padding: 6px; font-size: 12.5px; }
+  .node { display: flex; align-items: center; gap: 6px; height: 26px; padding-right: 8px; border-radius: 6px; cursor: default; white-space: nowrap; color: #c9ced6; }
+  .node:hover { background: var(--panel-2); }
+  .node.sel { background: var(--accent-soft); color: #fff; }
+  .node .caret { width: 14px; height: 14px; color: var(--faint); transition: transform .12s; }
+  .node .caret.open { transform: rotate(90deg); }
+  .node .caret.none { visibility: hidden; }
+  .node .ico { width: 14px; height: 14px; }
+  .node .cls { margin-left: auto; color: var(--faint); font-size: 11px; }
+  .ico.svc { color: #8fa3bf; } .ico.part { color: var(--accent); } .ico.model { color: #b48cff; } .ico.script { color: var(--ok); } .ico.misc { color: var(--muted); }
+
+  /* ---------- Editor ---------- */
+  .tabs { display: flex; align-items: center; gap: 2px; height: 100%; }
+  .tab { display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); font-size: 12px; }
+  .tab svg { width: 13px; height: 13px; color: var(--ok); }
+  .tab .mod { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); display: none; }
+  .tab.dirty .mod { display: block; }
+  .editor { flex: 1; display: flex; min-height: 0; font: 13px/20px var(--mono); }
+  .gutter { flex: none; width: 46px; padding: 12px 10px 12px 0; text-align: right; color: var(--faint); overflow: hidden; user-select: none; border-right: 1px solid var(--line); background: #11141a; }
+  .gutter div.cur { color: var(--text); }
+  .code { position: relative; flex: 1; min-width: 0; }
+  .code pre, .code textarea {
+    position: absolute; inset: 0; padding: 12px 14px; margin: 0; border: 0;
+    font: inherit; white-space: pre; tab-size: 4; -moz-tab-size: 4; overflow: auto;
+    letter-spacing: 0; word-wrap: normal;
+  }
+  .code pre { pointer-events: none; overflow: hidden; color: #d6dae0; }
+  .code textarea { background: transparent; color: transparent; caret-color: var(--accent); resize: none; outline: none; }
+  .code textarea::selection { background: rgba(91, 140, 255, .3); }
+  .t-kw { color: #c792ea; } .t-str { color: #a5d98a; } .t-num { color: #f9a66c; }
+  .t-com { color: #5d6675; font-style: italic; } .t-glob { color: #6fc3ff; } .t-fn { color: #82aaff; }
+  .t-bool { color: #ff8f7a; } .t-prop { color: #e6c07b; }
+
+  /* ---------- Preview ---------- */
+  .viewport { position: relative; flex: 1; min-height: 0; background: radial-gradient(ellipse at 50% 30%, #1b2230 0%, #10131a 70%); }
+  .viewport canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; }
+  .viewport canvas:active { cursor: grabbing; }
+  .hud { position: absolute; left: 10px; bottom: 10px; font-size: 11px; color: var(--muted); background: rgba(13,15,19,.7); backdrop-filter: blur(6px); padding: 5px 9px; border-radius: 7px; border: 1px solid var(--line); pointer-events: none; }
+  .hud-r { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; }
+  .hud-r .icon-btn { background: rgba(13,15,19,.7); border: 1px solid var(--line); backdrop-filter: blur(6px); }
+  .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--faint); font-size: 12.5px; pointer-events: none; }
+
+  /* ---------- Output ---------- */
+  .log { flex: 1; overflow: auto; padding: 8px 12px; font: 12px/19px var(--mono); }
+  .log .ln { display: flex; gap: 10px; }
+  .log .ts { color: var(--faint); flex: none; }
+  .log .info { color: var(--muted); } .log .print { color: var(--text); }
+  .log .warn { color: var(--warn); } .log .error { color: var(--err); } .log .ok { color: var(--ok); }
+  .filters { display: flex; gap: 2px; }
+  .filters button { font-size: 11.5px; padding: 3px 8px; border-radius: 6px; color: var(--muted); }
+  .filters button.on { background: var(--panel-2); color: var(--text); }
+
+  /* ---------- Modal (Modul-Übersicht) ---------- */
+  .overlay { position: fixed; inset: 0; background: rgba(5,6,9,.6); backdrop-filter: blur(4px); display: none; place-items: center; z-index: 50; }
+  .overlay.show { display: grid; animation: fade .15s ease; }
+  .modal { width: min(760px, 92vw); max-height: 84vh; overflow: auto; background: var(--panel); border: 1px solid var(--line-2); border-radius: 14px; box-shadow: 0 30px 80px rgba(0,0,0,.5); }
+  .modal-head { display: flex; align-items: center; padding: 18px 20px 6px; }
+  .modal-head h2 { font-size: 16px; font-weight: 600; }
+  .modal-sub { padding: 0 20px 14px; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; padding: 0 20px 20px; }
+  .card { display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 11px; border: 1px solid var(--line); background: var(--panel-2); transition: border-color .15s, transform .15s; }
+  .card:hover { border-color: var(--line-2); transform: translateY(-1px); }
+  .card-top { display: flex; align-items: center; gap: 10px; }
+  .card-ico { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+  .card.planned .card-ico { background: rgba(242,184,75,.1); color: var(--warn); }
+  .card h3 { font-size: 13.5px; font-weight: 600; }
+  .card p { color: var(--muted); font-size: 12px; }
+  .pill { margin-left: auto; font-size: 10.5px; padding: 2px 8px; border-radius: 20px; }
+  .pill.active { background: rgba(62,207,142,.12); color: var(--ok); }
+  .pill.planned { background: rgba(242,184,75,.12); color: var(--warn); }
+
+  .toast { position: fixed; bottom: 40px; left: 50%; transform: translate(-50%, 10px); background: #1d222a; border: 1px solid var(--line-2); padding: 9px 14px; border-radius: 9px; opacity: 0; transition: .2s; pointer-events: none; z-index: 60; box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: #262b34; border-radius: 10px; border: 2px solid transparent; background-clip: padding-box; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  @keyframes fade { from { opacity: 0; } }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- Top bar -->
+  <header class="top">
+    <div class="brand">
+      <div class="logo"><svg viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg></div>
+      Luau Studio
+    </div>
+    <div class="sep"></div>
+    <div class="project" id="projectName" contenteditable="true" spellcheck="false">Mein Spiel</div>
+    <div class="grow"></div>
+    <button class="icon-btn" id="btnModules" title="Module"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
+    <button class="btn" id="btnStop"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>Stop</button>
+    <button class="btn primary" id="btnRun"><svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></svg>Ausführen <span class="kbd">Ctrl ↵</span></button>
+  </header>
+
+  <!-- Module rail -->
+  <nav class="rail" id="rail"></nav>
+
+  <!-- Explorer -->
+  <aside class="side" id="explorer">
+    <div class="panel-head"><span class="panel-title">Explorer</span><span class="grow"></span><span class="badge" id="instCount">0</span></div>
+    <div class="tree" id="tree"></div>
+  </aside>
+
+  <!-- Main work area -->
+  <main class="main" id="main">
+    <section class="panel editor-pane">
+      <div class="panel-head">
+        <div class="tabs">
+          <div class="tab" id="tab"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg><span>Script.lua</span><span class="mod"></span></div>
+        </div>
+        <span class="grow"></span>
+        <span class="badge">Luau</span>
+      </div>
+      <div class="editor">
+        <div class="gutter" id="gutter"></div>
+        <div class="code">
+          <pre id="hl" aria-hidden="true"></pre>
+          <textarea id="src" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off"></textarea>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel preview">
+      <div class="panel-head"><span class="panel-title">Preview</span><span class="grow"></span><span class="badge" id="partCount">0 Parts</span></div>
+      <div class="viewport" id="viewport">
+        <canvas id="canvas"></canvas>
+        <div class="empty" id="empty">Führe dein Script aus, um die Szene zu sehen</div>
+        <div class="hud">Ziehen: drehen · Shift: verschieben · Scroll: zoomen</div>
+        <div class="hud-r">
+          <button class="icon-btn" id="btnResetView" title="Ansicht zurücksetzen"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel output">
+      <div class="panel-head">
+        <span class="panel-title">Output</span>
+        <div class="filters" id="filters">
+          <button class="on" data-f="all">Alle</button>
+          <button data-f="print">Print</button>
+          <button data-f="warn">Warn</button>
+          <button data-f="error">Error</button>
+        </div>
+        <span class="grow"></span>
+        <button class="icon-btn" id="btnClear" title="Leeren"><svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button>
+      </div>
+      <div class="log" id="log"></div>
+    </section>
+  </main>
+
+  <footer class="status">
+    <span><span class="dot" id="stateDot"></span><span id="state">Bereit</span></span>
+    <span id="cursorPos">Zeile 1, Spalte 1</span>
+    <span class="sp"></span>
+    <span id="modStatus"></span>
+    <span>Luau · UTF-8</span>
+  </footer>
+</div>
+
+<!-- Modul-Übersicht -->
+<div class="overlay" id="overlay">
+  <div class="modal">
+    <div class="modal-head"><h2>Module</h2><span class="grow"></span><button class="icon-btn" id="btnClose"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <div class="modal-sub">Luau Studio ist modular aufgebaut. Aktive Module laufen bereits, geplante werden später eingebaut.</div>
+    <div class="grid" id="moduleGrid"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* =====================================================================
+   Icons
+   ===================================================================== */
+const ICONS = {
+  code:     '<path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 4l-4 16"/>',
+  eye:      '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  tree:     '<path d="M4 4h6v4H4zM14 10h6v4h-6zM14 18h6v3h-6z"/><path d="M7 8v10h7M7 12h7"/>',
+  terminal: '<path d="m5 8 4 4-4 4M12 17h7"/><rect x="2" y="3" width="20" height="18" rx="2"/>',
+  sliders:  '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+  box:      '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
+  mountain: '<path d="m3 20 6-10 4 6 3-4 5 8z"/>',
+  layout:   '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 9v12"/>',
+  film:     '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4"/>',
+  cpu:      '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  bookmark: '<path d="M6 3h12v18l-6-4-6 4z"/>',
+  download: '<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>',
+  caret:    '<path d="m9 6 6 6-6 6"/>',
+  folder:   '<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  cube:     '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
+  camera:   '<path d="M3 8h4l2-3h6l2 3h4v12H3z"/><circle cx="12" cy="13" r="3.5"/>',
+  sun:      '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  file:     '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/>',
+};
+const svg = (name, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24">${ICONS[name] || ICONS.box}</svg>`;
+const $ = s => document.querySelector(s);
+
+/* =====================================================================
+   Modul-System
+   Neue Module später einfach mit Studio.register({...}) hinzufügen.
+   ===================================================================== */
+const Studio = {
+  modules: [],
+  register(mod) {
+    this.modules.push(Object.assign({ status: 'planned', visible: true }, mod));
+    if (mod.status === 'active' && mod.init) mod.init();
+  },
+  get(id) { return this.modules.find(m => m.id === id); },
+  toggle(id) {
+    const m = this.get(id);
+    if (!m) return;
+    if (m.status !== 'active') return toast(`„${m.name}" ist geplant und kommt in einer späteren Version.`);
+    if (!m.toggle) return;
+    m.visible = !m.visible;
+    m.toggle(m.visible);
+    renderRail();
+  },
+};
+
+/* =====================================================================
+   Editor
+   ===================================================================== */
+const src = $('#src'), hl = $('#hl'), gutter = $('#gutter');
+const STORAGE_KEY = 'luau-studio:script';
+
+const DEFAULT_SCRIPT = `-- Willkommen in Luau Studio
+-- Strg + Enter zum Ausführen
+
+local tower = Instance.new("Model")
+tower.Name = "Turm"
+tower.Parent = workspace
+
+local base = Instance.new("Part")
+base.Name = "Sockel"
+base.Size = Vector3.new(12, 2, 12)
+base.Position = Vector3.new(0, 1, 0)
+base.Color = Color3.fromRGB(70, 80, 95)
+base.Anchored = true
+base.Parent = tower
+
+local body = Instance.new("Part")
+body.Name = "Koerper"
+body.Size = Vector3.new(8, 10, 8)
+body.Position = Vector3.new(0, 7, 0)
+body.Color = Color3.fromRGB(91, 140, 255)
+body.Anchored = true
+body.Parent = tower
+
+local top = Instance.new("Part")
+top.Name = "Spitze"
+top.Size = Vector3.new(4, 4, 4)
+top.Position = Vector3.new(0, 14, 0)
+top.BrickColor = BrickColor.new("Bright yellow")
+top.Anchored = true
+top.Parent = tower
+
+local block = Instance.new("Part", workspace)
+block.Name = "Block"
+block.Size = Vector3.new(5, 5, 5)
+block.Position = Vector3.new(14, 2.5, -6)
+block.Color = Color3.fromRGB(62, 207, 142)
+block.Transparency = 0.2
+
+print("Turm gebaut aus " .. 3 .. " Teilen")
+warn("Tipp: Klick im Explorer auf ein Part, um es zu markieren")
+`;
+
+const KEYWORDS = new Set('and break continue do else elseif end export false for function if in local nil not or repeat return then true type until while'.split(' '));
+const BOOLS = new Set(['true', 'false', 'nil']);
+const GLOBALS = new Set('game workspace script Instance Vector3 Vector2 CFrame Color3 BrickColor Enum UDim UDim2 Ray TweenInfo task wait spawn delay print warn error math string table os typeof pairs ipairs tick time require self _G'.split(' '));
+const TOKEN_RE = /(--\[(=*)\[[\s\S]*?(?:\]\2\]|$)|--[^\n]*)|("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|\[(=*)\[[\s\S]*?(?:\]\4\]|$))|(\b(?:0x[\da-fA-F]+|\d+\.?\d*(?:e[+-]?\d+)?)\b)|([A-Za-z_]\w*)/g;
+
+const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+function highlight(code) {
+  let out = '', last = 0, m;
+  TOKEN_RE.lastIndex = 0;
+  while ((m = TOKEN_RE.exec(code))) {
+    out += esc(code.slice(last, m.index));
+    const t = esc(m[0]);
+    let cls = '';
+    if (m[1]) cls = 't-com';
+    else if (m[3]) cls = 't-str';
+    else if (m[5]) cls = 't-num';
+    else if (m[6]) {
+      const w = m[6];
+      const prev = code[m.index - 1];
+      const next = code.slice(m.index + w.length).match(/^\s*(\(|")/);
+      if (BOOLS.has(w)) cls = 't-bool';
+      else if (KEYWORDS.has(w)) cls = 't-kw';
+      else if (GLOBALS.has(w)) cls = 't-glob';
+      else if (next) cls = 't-fn';
+      else if (prev === '.' || prev === ':') cls = 't-prop';
+    }
+    out += cls ? `<span class="${cls}">${t}</span>` : t;
+    last = m.index + m[0].length;
+  }
+  out += esc(code.slice(last));
+  return out + (code.endsWith('\n') ? ' ' : '');
+}
+
+let lastLineCount = 0;
+function refreshEditor() {
+  hl.innerHTML = highlight(src.value);
+  const lines = src.value.split('\n').length;
+  if (lines !== lastLineCount) {
+    gutter.innerHTML = Array.from({ length: lines }, (_, i) => `<div>${i + 1}</div>`).join('');
+    lastLineCount = lines;
+  }
+  updateCursor();
+  syncScroll();
+}
+function syncScroll() {
+  hl.scrollTop = src.scrollTop;
+  hl.scrollLeft = src.scrollLeft;
+  gutter.scrollTop = src.scrollTop;
+}
+function updateCursor() {
+  const before = src.value.slice(0, src.selectionStart);
+  const line = before.split('\n').length;
+  const col = before.length - before.lastIndexOf('\n');
+  $('#cursorPos').textContent = `Zeile ${line}, Spalte ${col}`;
+  gutter.querySelectorAll('.cur').forEach(e => e.classList.remove('cur'));
+  gutter.children[line - 1]?.classList.add('cur');
+}
+function insertText(text) {
+  if (!document.execCommand('insertText', false, text)) {
+    src.setRangeText(text, src.selectionStart, src.selectionEnd, 'end');
+    refreshEditor();
+  }
+}
+
+src.addEventListener('input', () => {
+  refreshEditor();
+  $('#tab').classList.add('dirty');
+  clearTimeout(src._save);
+  src._save = setTimeout(() => {
+    try { localStorage.setItem(STORAGE_KEY, src.value); } catch (e) {}
+    $('#tab').classList.remove('dirty');
+  }, 500);
+});
+src.addEventListener('scroll', syncScroll);
+['keyup', 'click'].forEach(e => src.addEventListener(e, updateCursor));
+src.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runScript(); return; }
+  if (e.key === 'Tab') { e.preventDefault(); insertText('\t'); return; }
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const before = src.value.slice(0, src.selectionStart);
+    const line = before.slice(before.lastIndexOf('\n') + 1);
+    let indent = line.match(/^\s*/)[0];
+    if (/\b(then|do|repeat|else)\s*$|function\b.*\)\s*$|[{(]\s*$/.test(line)) indent += '\t';
+    insertText('\n' + indent);
+  }
+});
+
+/* =====================================================================
+   Mini-Interpreter (Basis) – erzeugt Instanzen für den Preview
+   Unterstützt: Instance.new, Properties, print/warn, :Destroy()
+   ===================================================================== */
+const BRICK = {
+  'bright red': [196, 40, 28], 'bright blue': [13, 105, 172], 'bright green': [75, 151, 75],
+  'bright yellow': [245, 205, 48], 'bright orange': [218, 133, 65], 'bright violet': [107, 50, 124],
+  'really red': [255, 0, 0], 'really blue': [0, 0, 255], 'lime green': [0, 255, 0], 'new yeller': [255, 255, 0],
+  'institutional white': [248, 248, 248], 'white': [242, 243, 243], 'black': [27, 42, 53], 'really black': [17, 17, 17],
+  'medium stone grey': [163, 162, 165], 'dark stone grey': [99, 95, 98], 'reddish brown': [105, 64, 40],
+  'brown': [124, 92, 70], 'sand red': [149, 121, 119], 'teal': [18, 238, 212], 'pink': [255, 102, 204],
+  'cyan': [4, 175, 236], 'deep orange': [255, 176, 0], 'earth green': [39, 70, 45], 'royal purple': [98, 37, 209],
+};
+const PART_CLASSES = new Set(['Part', 'WedgePart', 'SpawnLocation', 'TrussPart', 'MeshPart', 'CornerWedgePart']);
+
+let uid = 0;
+const World = { instances: [], selected: null };
+const WORKSPACE = { id: 'ws', ClassName: 'Workspace', Name: 'Workspace', service: true };
+const SERVICES = [
+  WORKSPACE,
+  { id: 'light', ClassName: 'Lighting', Name: 'Lighting', service: true },
+  { id: 'rs', ClassName: 'ReplicatedStorage', Name: 'ReplicatedStorage', service: true },
+  { id: 'sss', ClassName: 'ServerScriptService', Name: 'ServerScriptService', service: true },
+  { id: 'sg', ClassName: 'StarterGui', Name: 'StarterGui', service: true },
+  { id: 'sp', ClassName: 'StarterPlayer', Name: 'StarterPlayer', service: true },
+];
+const GAME = { ClassName: 'DataModel', Name: 'Game' };
+
+function newInstance(cls) {
+  const inst = { id: ++uid, ClassName: cls, Name: cls, Parent: null };
+  if (PART_CLASSES.has(cls)) Object.assign(inst, {
+    Size: [4, 1, 2], Position: [0, 0.5, 0], Color: [163, 162, 165],
+    Transparency: 0, Anchored: false, Material: 'Plastic',
+  });
+  World.instances.push(inst);
+  return inst;
+}
+
+function splitTop(str, sep) {
+  const parts = []; let depth = 0, quote = null, cur = '';
+  for (let i = 0; i < str.length; i++) {
+    const c = str[i];
+    if (quote) { cur += c; if (c === '\\') { cur += str[++i] ?? ''; } else if (c === quote) quote = null; continue; }
+    if (c === '"' || c === "'") { quote = c; cur += c; continue; }
+    if ('([{'.includes(c)) depth++;
+    if (')]}'.includes(c)) depth--;
+    if (depth === 0 && str.startsWith(sep, i)) { parts.push(cur); cur = ''; i += sep.length - 1; continue; }
+    cur += c;
+  }
+  parts.push(cur);
+  return parts.map(s => s.trim());
+}
+
+function stripComment(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) { if (c === '\\') i++; else if (c === quote) quote = null; continue; }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === '-' && line[i + 1] === '-') return line.slice(0, i);
+  }
+  return line;
+}
+
+function evalExpr(e, vars) {
+  e = e.trim();
+  let m;
+  const concat = splitTop(e, '..');
+  if (concat.length > 1) return concat.map(p => toStr(evalExpr(p, vars))).join('');
+  if ((m = e.match(/^"((?:\\.|[^"\\])*)"$|^'((?:\\.|[^'\\])*)'$/))) return (m[1] ?? m[2]).replace(/\\n/g, '\n').replace(/\\(.)/g, '$1');
+  if (e === 'true') return true;
+  if (e === 'false') return false;
+  if (e === 'nil') return null;
+  if (/^[\d\s+\-*/%().]+$/.test(e)) return Function(`"use strict";return (${e})`)();
+  if ((m = e.match(/^Vector3\.new\((.*)\)$/))) { const a = splitTop(m[1], ',').filter(Boolean).map(x => +evalExpr(x, vars)); return [a[0] || 0, a[1] || 0, a[2] || 0]; }
+  if ((m = e.match(/^Color3\.fromRGB\((.*)\)$/))) return splitTop(m[1], ',').map(x => +evalExpr(x, vars));
+  if ((m = e.match(/^Color3\.new\((.*)\)$/))) return splitTop(m[1], ',').map(x => Math.round(+evalExpr(x, vars) * 255));
+  if ((m = e.match(/^Color3\.fromHex\(\s*["']#?([\da-fA-F]{6})["']\s*\)$/))) return [0, 2, 4].map(i => parseInt(m[1].slice(i, i + 2), 16));
+  if ((m = e.match(/^BrickColor\.new\(\s*["'](.+)["']\s*\)$/))) return { brick: BRICK[m[1].toLowerCase()] || [163, 162, 165] };
+  if ((m = e.match(/^Enum\.(\w+)\.(\w+)$/))) return m[2];
+  if (e === 'workspace' || e === 'game.Workspace' || /^game:GetService\(\s*["']Workspace["']\s*\)$/.test(e)) return WORKSPACE;
+  if ((m = e.match(/^game:GetService\(\s*["'](\w+)["']\s*\)$/)) || (m = e.match(/^game\.(\w+)$/))) {
+    const s = SERVICES.find(s => s.ClassName === m[1]); if (s) return s;
+  }
+  if (e === 'game') return GAME;
+  if ((m = e.match(/^([A-Za-z_]\w*)$/))) {
+    if (m[1] in vars) return vars[m[1]];
+    throw new Error(`Unbekannte Variable '${m[1]}'`);
+  }
+  if ((m = e.match(/^([A-Za-z_]\w*)\.(\w+)$/)) && m[1] in vars) {
+    const obj = vars[m[1]];
+    if (obj && typeof obj === 'object' && m[2] in obj) return obj[m[2]];
+    throw new Error(`'${m[2]}' ist kein gültiges Mitglied von ${obj?.Name ?? m[1]}`);
+  }
+  throw new Error(`Ausdruck wird noch nicht unterstützt: ${e}`);
+}
+
+function toStr(v) {
+  if (v === null || v === undefined) return 'nil';
+  if (Array.isArray(v)) return v.join(', ');
+  if (typeof v === 'object') return v.brick ? v.brick.join(', ') : (v.Name ?? '[object]');
+  return String(v);
+}
+
+function setProp(inst, prop, val) {
+  if (!inst || typeof inst !== 'object' || inst.service) throw new Error(`Kann '${prop}' nicht setzen`);
+  if (prop === 'BrickColor') { inst.Color = val.brick || val; return; }
+  if (prop === 'Parent') { inst.Parent = val; return; }
+  inst[prop] = val;
+}
+
+function runScript() {
+  const code = src.value.replace(/--\[(=*)\[[\s\S]*?\]\1\]/g, m => m.replace(/[^\n]/g, ''));
+  World.instances = []; World.selected = null; uid = 0;
+  const vars = { workspace: WORKSPACE, game: GAME };
+  let skipped = 0, errors = 0;
+  const t0 = performance.now();
+  log('info', '▶ Script wird ausgeführt …');
+  setState('Läuft', 'var(--accent)');
+
+  code.split('\n').forEach((raw, i) => {
+    const line = stripComment(raw).trim().replace(/;$/, '');
+    if (!line) return;
+    let m;
+    try {
+      if ((m = line.match(/^(?:local\s+)?([A-Za-z_]\w*)\s*=\s*Instance\.new\(\s*["'](\w+)["']\s*(?:,\s*(.+))?\)$/))) {
+        const inst = newInstance(m[2]);
+        if (m[3]) inst.Parent = evalExpr(m[3], vars);
+        vars[m[1]] = inst;
+      } else if ((m = line.match(/^([A-Za-z_]\w*)\.(\w+)\s*=\s*(.+)$/))) {
+        if (!(m[1] in vars)) throw new Error(`Unbekannte Variable '${m[1]}'`);
+        setProp(vars[m[1]], m[2], evalExpr(m[3], vars));
+      } else if ((m = line.match(/^local\s+([A-Za-z_]\w*)\s*=\s*(.+)$/))) {
+        vars[m[1]] = evalExpr(m[2], vars);
+      } else if ((m = line.match(/^(print|warn)\s*\((.*)\)$/))) {
+        const args = m[2].trim() ? splitTop(m[2], ',').map(a => toStr(evalExpr(a, vars))) : [];
+        log(m[1] === 'print' ? 'print' : 'warn', args.join(' '));
+      } else if ((m = line.match(/^error\s*\((.*)\)$/))) {
+        throw new Error(toStr(evalExpr(m[1], vars)));
+      } else if ((m = line.match(/^([A-Za-z_]\w*):Destroy\(\)$/))) {
+        const target = vars[m[1]];
+        const kill = inst => { World.instances = World.instances.filter(x => x !== inst); World.instances.filter(x => x.Parent === inst).forEach(kill); };
+        kill(target);
+      } else {
+        skipped++;
+      }
+    } catch (err) {
+      errors++;
+      log('error', `Script:${i + 1}: ${err.message}`);
+    }
+  });
+
+  const ms = (performance.now() - t0).toFixed(1);
+  if (skipped) log('info', `${skipped} Zeile(n) übersprungen – noch nicht vom Preview unterstützt`);
+  log(errors ? 'warn' : 'ok', `${errors ? '⚠' : '✓'} Fertig in ${ms} ms · ${World.instances.length} Instanz(en)`);
+  setState(errors ? `${errors} Fehler` : 'Bereit', errors ? 'var(--err)' : 'var(--ok)');
+  renderTree();
+  Preview.draw();
+}
+
+function stopScript() {
+  World.instances = []; World.selected = null;
+  renderTree(); Preview.draw();
+  log('info', '■ Gestoppt – Szene zurückgesetzt');
+  setState('Bereit', 'var(--ok)');
+}
+
+/* =====================================================================
+   Output
+   ===================================================================== */
+const logEl = $('#log');
+let logFilter = 'all';
+function log(type, msg) {
+  const d = new Date();
+  const ts = d.toTimeString().slice(0, 8);
+  const el = document.createElement('div');
+  el.className = 'ln';
+  el.dataset.type = type;
+  el.innerHTML = `<span class="ts">${ts}</span><span class="${type}">${esc(msg)}</span>`;
+  applyFilter(el);
+  logEl.appendChild(el);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function applyFilter(el) {
+  const t = el.dataset.type;
+  el.style.display = logFilter === 'all' || t === logFilter ? '' : 'none';
+}
+$('#filters').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  logFilter = b.dataset.f;
+  $('#filters').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+  logEl.querySelectorAll('.ln').forEach(applyFilter);
+});
+$('#btnClear').onclick = () => (logEl.innerHTML = '');
+
+/* =====================================================================
+   Explorer
+   ===================================================================== */
+const collapsed = new Set(['light', 'rs', 'sg', 'sp']);
+function iconFor(inst) {
+  if (inst.service) return inst.ClassName === 'Lighting' ? svg('sun', 'ico svc') : svg('folder', 'ico svc');
+  if (PART_CLASSES.has(inst.ClassName)) return svg('cube', 'ico part');
+  if (inst.ClassName === 'Model' || inst.ClassName === 'Folder') return svg(inst.ClassName === 'Model' ? 'box' : 'folder', 'ico model');
+  if (/Script$/.test(inst.ClassName)) return svg('file', 'ico script');
+  if (inst.ClassName === 'Camera') return svg('camera', 'ico misc');
+  return svg('box', 'ico misc');
+}
+function childrenOf(parent) {
+  const kids = World.instances.filter(i => i.Parent === parent);
+  if (parent === WORKSPACE) return [{ id: 'cam', ClassName: 'Camera', Name: 'Camera', fixed: true }, { id: 'bp', ClassName: 'Part', Name: 'Baseplate', fixed: true }, ...kids];
+  if (parent.id === 'sss') return [{ id: 'script', ClassName: 'Script', Name: 'Script', fixed: true }, ...kids];
+  return kids;
+}
+function renderTree() {
+  const rows = [];
+  const walk = (inst, depth) => {
+    const kids = childrenOf(inst);
+    const open = !collapsed.has(inst.id);
+    rows.push(`<div class="node ${World.selected === inst.id ? 'sel' : ''}" data-id="${inst.id}" style="padding-left:${6 + depth * 14}px">
+      ${svg('caret', 'caret ' + (kids.length ? (open ? 'open' : '') : 'none'))}${iconFor(inst)}<span>${esc(String(inst.Name))}</span>
+      ${inst.service ? '' : `<span class="cls">${inst.ClassName}</span>`}</div>`);
+    if (open) kids.forEach(k => walk(k, depth + 1));
+  };
+  SERVICES.forEach(s => walk(s, 0));
+  $('#tree').innerHTML = rows.join('');
+  $('#instCount').textContent = World.instances.length;
+}
+$('#tree').addEventListener('click', e => {
+  const n = e.target.closest('.node'); if (!n) return;
+  const id = isNaN(+n.dataset.id) ? n.dataset.id : +n.dataset.id;
+  if (e.target.closest('.caret')) { collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id); }
+  else World.selected = World.selected === id ? null : id;
+  renderTree(); Preview.draw();
+});
+$('#tree').addEventListener('dblclick', e => {
+  const n = e.target.closest('.node'); if (!n) return;
+  const id = isNaN(+n.dataset.id) ? n.dataset.id : +n.dataset.id;
+  collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id);
+  renderTree();
+});
+
+/* =====================================================================
+   Preview – isometrischer Basis-Renderer (Canvas 2D)
+   ===================================================================== */
+const Preview = (() => {
+  const canvas = $('#canvas'), vp = $('#viewport'), ctx = canvas.getContext('2d');
+  const DEFAULT = { yaw: 0, zoom: 9, panX: 0, panY: 40 };
+  const view = { ...DEFAULT };
+  const LIGHT = norm([0.35, 1, 0.55]);
+  let W = 0, H = 0;
+
+  function norm(v) { const l = Math.hypot(...v); return v.map(x => x / l); }
+  function rot(x, z) { const c = Math.cos(view.yaw), s = Math.sin(view.yaw); return [x * c - z * s, x * s + z * c]; }
+  function project([x, y, z]) {
+    const [rx, rz] = rot(x, z);
+    return [W / 2 + view.panX + (rx - rz) * 0.866 * view.zoom, H / 2 + view.panY + ((rx + rz) * 0.5 - y) * view.zoom];
+  }
+  function depth([x, y, z]) { const [rx, rz] = rot(x, z); return rx + rz + y; }
+  function shade(rgb, n) {
+    const k = 0.55 + 0.45 * Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+    return rgb.map(c => Math.round(Math.min(255, c * k)));
+  }
+
+  function resize() {
+    const r = vp.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+    W = r.width; H = r.height;
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    draw();
+  }
+
+  function poly(pts, fill, stroke, lw = 1) {
+    ctx.beginPath();
+    pts.forEach((p, i) => (i ? ctx.lineTo(...p) : ctx.moveTo(...p)));
+    ctx.closePath();
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+  }
+
+  function drawBaseplate() {
+    const S = 40, step = 4;
+    poly([[-S, 0, -S], [S, 0, -S], [S, 0, S], [-S, 0, S]].map(project), '#2a2f38');
+    ctx.strokeStyle = 'rgba(255,255,255,.05)'; ctx.lineWidth = 1; ctx.beginPath();
+    for (let i = -S; i <= S; i += step) {
+      let a = project([i, 0, -S]), b = project([i, 0, S]); ctx.moveTo(...a); ctx.lineTo(...b);
+      a = project([-S, 0, i]); b = project([S, 0, i]); ctx.moveTo(...a); ctx.lineTo(...b);
+    }
+    ctx.stroke();
+    // Achsen
+    [[[0, 0, 0], [6, 0, 0], '#ff6b6b'], [[0, 0, 0], [0, 6, 0], '#3ecf8e'], [[0, 0, 0], [0, 0, 6], '#5b8cff']].forEach(([a, b, c]) => {
+      ctx.strokeStyle = c; ctx.globalAlpha = .55; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(...project(a)); ctx.lineTo(...project(b)); ctx.stroke(); ctx.globalAlpha = 1;
+    });
+  }
+
+  function partFaces(p) {
+    const [x, y, z] = p.Position, [sx, sy, sz] = p.Size.map(v => Math.abs(v) / 2);
+    const v = (a, b, c) => [x + a * sx, y + b * sy, z + c * sz];
+    const faces = [
+      { n: [0, 1, 0], pts: [v(-1, 1, -1), v(1, 1, -1), v(1, 1, 1), v(-1, 1, 1)] },
+      { n: [0, -1, 0], pts: [v(-1, -1, -1), v(-1, -1, 1), v(1, -1, 1), v(1, -1, -1)] },
+      { n: [1, 0, 0], pts: [v(1, -1, -1), v(1, 1, -1), v(1, 1, 1), v(1, -1, 1)] },
+      { n: [-1, 0, 0], pts: [v(-1, -1, -1), v(-1, -1, 1), v(-1, 1, 1), v(-1, 1, -1)] },
+      { n: [0, 0, 1], pts: [v(-1, -1, 1), v(1, -1, 1), v(1, 1, 1), v(-1, 1, 1)] },
+      { n: [0, 0, -1], pts: [v(-1, -1, -1), v(-1, 1, -1), v(1, 1, -1), v(1, -1, -1)] },
+    ];
+    return faces.filter(f => {
+      const [rx, rz] = rot(f.n[0], f.n[2]);
+      return rx + f.n[1] + rz > 1e-6;
+    }).map(f => {
+      const c = f.pts.reduce((a, q) => a.map((s, i) => s + q[i] / 4), [0, 0, 0]);
+      return { ...f, part: p, d: depth(c) };
+    });
+  }
+
+  function draw() {
+    if (!W) return;
+    ctx.clearRect(0, 0, W, H);
+    drawBaseplate();
+    const parts = World.instances.filter(i => PART_CLASSES.has(i.ClassName) && isInWorkspace(i));
+    const sel = World.instances.find(i => i.id === World.selected);
+    const isSel = p => sel && (p === sel || isDescendant(p, sel));
+    parts.flatMap(partFaces).sort((a, b) => a.d - b.d).forEach(f => {
+      const rgb = shade(f.part.Color || [163, 162, 165], f.n);
+      ctx.globalAlpha = 1 - Math.min(1, Math.max(0, +f.part.Transparency || 0));
+      const s = isSel(f.part);
+      poly(f.pts.map(project), `rgb(${rgb})`, s ? '#9fbcff' : 'rgba(0,0,0,.28)', s ? 2 : 1);
+      ctx.globalAlpha = 1;
+    });
+    $('#partCount').textContent = `${parts.length} Part${parts.length === 1 ? '' : 's'}`;
+    $('#empty').style.display = parts.length ? 'none' : '';
+  }
+
+  function isInWorkspace(inst) {
+    let p = inst.Parent, guard = 0;
+    while (p && guard++ < 100) { if (p === WORKSPACE) return true; p = p.Parent; }
+    return false;
+  }
+  function isDescendant(inst, anc) {
+    let p = inst.Parent, guard = 0;
+    while (p && guard++ < 100) { if (p === anc) return true; p = p.Parent; }
+    return false;
+  }
+
+  // Interaktion
+  let drag = null;
+  canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, pan: e.shiftKey || e.button === 2 }; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    drag.x = e.clientX; drag.y = e.clientY;
+    if (drag.pan) { view.panX += dx; view.panY += dy; } else view.yaw += dx * 0.01;
+    draw();
+  });
+  canvas.addEventListener('pointerup', () => (drag = null));
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    view.zoom = Math.min(60, Math.max(2, view.zoom * (e.deltaY < 0 ? 1.1 : 0.9)));
+    draw();
+  }, { passive: false });
+  $('#btnResetView').onclick = () => { Object.assign(view, DEFAULT); draw(); };
+
+  new ResizeObserver(resize).observe(vp);
+  return { draw, resize };
+})();
+
+/* =====================================================================
+   Rail + Modul-Übersicht
+   ===================================================================== */
+function renderRail() {
+  const btn = m => `<button class="rail-btn ${m.status === 'active' ? (m.visible ? 'on' : '') : 'planned'}" data-id="${m.id}">
+      ${svg(m.icon)}<span class="tip">${m.name}${m.status === 'planned' ? ' · geplant' : ''}</span></button>`;
+  const active = Studio.modules.filter(m => m.status === 'active');
+  const planned = Studio.modules.filter(m => m.status !== 'active');
+  $('#rail').innerHTML = active.map(btn).join('') + '<div class="rail-div"></div>' + planned.map(btn).join('');
+  $('#modStatus').textContent = `${active.length} Module aktiv · ${planned.length} geplant`;
+}
+$('#rail').addEventListener('click', e => { const b = e.target.closest('.rail-btn'); if (b) Studio.toggle(b.dataset.id); });
+
+function renderModuleGrid() {
+  $('#moduleGrid').innerHTML = Studio.modules.map(m => `
+    <div class="card ${m.status}">
+      <div class="card-top"><div class="card-ico">${svg(m.icon)}</div><h3>${m.name}</h3>
+        <span class="pill ${m.status}">${m.status === 'active' ? 'Aktiv' : 'Geplant'}</span></div>
+      <p>${m.desc}</p>
+    </div>`).join('');
+}
+$('#btnModules').onclick = () => { renderModuleGrid(); $('#overlay').classList.add('show'); };
+$('#btnClose').onclick = () => $('#overlay').classList.remove('show');
+$('#overlay').addEventListener('click', e => { if (e.target.id === 'overlay') $('#overlay').classList.remove('show'); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#overlay').classList.remove('show'); });
+
+/* =====================================================================
+   Helpers
+   ===================================================================== */
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200);
+}
+function setState(text, color) { $('#state').textContent = text; $('#stateDot').style.background = color; }
+
+/* =====================================================================
+   Module registrieren
+   ===================================================================== */
+const main = $('#main');
+Studio.register({ id: 'editor',   name: 'Code-Editor', icon: 'code',     status: 'active', desc: 'Luau-Editor mit Syntax-Highlighting, Auto-Einrückung und Autosave.' });
+Studio.register({ id: 'preview',  name: 'Preview',     icon: 'eye',      status: 'active', desc: 'Isometrische 3D-Vorschau deiner Parts. Drehen, verschieben, zoomen.',
+  toggle: v => { main.classList.toggle('no-preview', !v); Preview.resize(); } });
+Studio.register({ id: 'explorer', name: 'Explorer',    icon: 'tree',     status: 'active', desc: 'Hierarchie aller Instanzen – wie in Roblox Studio.',
+  toggle: v => $('#explorer').classList.toggle('hidden', !v) });
+Studio.register({ id: 'output',   name: 'Output',      icon: 'terminal', status: 'active', desc: 'Konsole für print, warn und Fehler mit Filter.',
+  toggle: v => { main.classList.toggle('no-output', !v); Preview.resize(); } });
+
+Studio.register({ id: 'properties', name: 'Properties',   icon: 'sliders',  desc: 'Eigenschaften ausgewählter Instanzen direkt bearbeiten.' });
+Studio.register({ id: 'runtime',    name: 'Luau Runtime', icon: 'cpu',      desc: 'Vollständiger Interpreter: Schleifen, Funktionen, Events, task.wait.' });
+Studio.register({ id: 'toolbox',    name: 'Toolbox',      icon: 'box',      desc: 'Vorgefertigte Modelle und Bausteine per Klick einfügen.' });
+Studio.register({ id: 'terrain',    name: 'Terrain',      icon: 'mountain', desc: 'Gelände formen, malen und generieren.' });
+Studio.register({ id: 'gui',        name: 'GUI Builder',  icon: 'layout',   desc: 'ScreenGui, Frames und Buttons visuell gestalten.' });
+Studio.register({ id: 'animation',  name: 'Animation',    icon: 'film',     desc: 'Keyframe-Editor für Tweens und Animationen.' });
+Studio.register({ id: 'snippets',   name: 'Snippets',     icon: 'bookmark', desc: 'Code-Vorlagen für häufige Roblox-Muster.' });
+Studio.register({ id: 'export',     name: 'Export',       icon: 'download', desc: 'Scripts als .lua und Szenen als .rbxmx exportieren.' });
+
+/* =====================================================================
+   Start
+   ===================================================================== */
+$('#btnRun').onclick = runScript;
+$('#btnStop').onclick = stopScript;
+let saved = null;
+try { saved = localStorage.getItem(STORAGE_KEY); } catch (e) {}
+src.value = saved ?? DEFAULT_SCRIPT;
+src.setSelectionRange(0, 0);
+refreshEditor();
+renderRail();
+renderTree();
+log('info', 'Luau Studio bereit – Strg + Enter zum Ausführen');
+runScript();
+</script>
+</body>
+</html>
