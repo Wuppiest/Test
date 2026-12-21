@@ -54,7 +54,9 @@
   .thumb svg { width: 28px; height: 28px; stroke: #fff; filter: drop-shadow(0 0 8px var(--c)); }
   .card h3 { font-size: 14px; font-weight: 600; }
   .card p { font-size: 12px; color: var(--muted); margin-top: 2px; }
-  .card .tag { position: absolute; top: 18px; left: 18px; font-size: 10.5px; padding: 2px 7px; border-radius: 20px; background: rgba(0,0,0,.45); color: #dfe4ec; display: flex; align-items: center; gap: 4px; }
+  .card .tags { position: absolute; top: 18px; left: 18px; display: flex; gap: 4px; }
+  .card .tag { font-size: 10.5px; padding: 2px 7px; border-radius: 20px; background: rgba(0,0,0,.45); color: #dfe4ec; display: flex; align-items: center; gap: 4px; }
+  .card .tag.own { background: rgba(160,70,255,.55); color: #fff; }
   .card .tag svg { width: 11px; height: 11px; }
   .card.soon { border-style: dashed; background: transparent; color: var(--muted); align-items: center; justify-content: center; min-height: 150px; text-align: center; }
 
@@ -112,24 +114,1359 @@
   <pre id="codeView"></pre>
 </div>
 
+<!-- Original-Script "Purple Fusion" (unverändert, wird beim Kopieren 1:1 ausgegeben) -->
+<script type="text/plain" id="code-purplefusion">
+--[[
+	=====================================================================
+	 PURPLE FUSION  -  VFX TEST SCENE  (Roblox / Luau)
+	=====================================================================
+	 Setup:
+	   1. LocalScript in  StarterPlayer > StarterPlayerScripts  einfuegen
+	   2. Studio:  Lighting.Technology = Future   (Soft-Shadows, Licht-Schatten)
+	   3. Grafikqualitaet 8-10 (Glass-Distortion braucht hohe Qualitaet)
+	   4. Play druecken  ->  du wirst in die Test-Arena teleportiert
+
+	 Steuerung:
+	   E  = Technik aktivieren      R = Auto-Loop an/aus      T = Szene reset
+	   (Mobile: Button unten rechts)
+
+	 Ablauf:
+	   Charge  -> blau (zieht an) + rot (stoesst ab) in den Haenden
+	   Merge   -> Spiral-Konvergenz, Energie-Link, Flash-Frame + Hitstop
+	   Grow    -> lila Kern waechst, Blitzboegen, Implosion
+	   Launch  -> riesige Kugel radiert alles im Pfad aus (Erosion), Trench,
+	              Speed-Lines, FOV-Boost, Camera-Shake
+	   Dissolve-> Noise-Erosion statt hartem Fade
+
+	 Hinweis Roblox-Engine (keine Custom-Shader):
+	   - ACES: Roblox nutzt eigenes Filmic-Tonemapping, hier + Grading/Kontrast
+	   - Chromatic Aberration, Motion Blur, Film-Grain = UI-/Partikel-Approximation
+	   - AO/Kontakt-Schatten = Future-Lighting-Shadows + Shadow-Casting-Debris
+	=====================================================================
+]]
+
+--// SERVICES ----------------------------------------------------------------
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local TweenService     = game:GetService("TweenService")
+local Lighting         = game:GetService("Lighting")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+--// CONFIG ------------------------------------------------------------------
+local CFG = {
+	ArenaOrigin       = Vector3.new(0, 300, 0),
+	Key               = Enum.KeyCode.E,
+	LoopKey           = Enum.KeyCode.R,
+	ResetKey          = Enum.KeyCode.T,
+
+	Blue              = Color3.fromRGB(70, 150, 255),
+	BlueCore          = Color3.fromRGB(205, 235, 255),
+	Red               = Color3.fromRGB(255, 45, 60),
+	RedCore           = Color3.fromRGB(255, 215, 205),
+	Purple            = Color3.fromRGB(160, 70, 255),
+	PurpleCore        = Color3.fromRGB(245, 228, 255),
+	PurpleDark        = Color3.fromRGB(45, 15, 80),
+
+	BaseFOV           = 70,
+	ProjectileRange   = 150,
+	ProjectileTime    = 1.15,
+	ProjectileRadius  = 7,
+}
+
+-- Roblox-interne Texturen (immer verfuegbar, keine Asset-IDs noetig)
+local TEX = {
+	spark   = "rbxasset://textures/particles/sparkles_main.dds",
+	smoke   = "rbxasset://textures/particles/smoke_main.dds",
+	core    = "rbxasset://textures/particles/explosion01_core_main.dds",
+	implode = "rbxasset://textures/particles/explosion01_implosion_main.dds",
+	shock   = "rbxasset://textures/particles/explosion01_shockwave_main.dds",
+}
+
+local O       = CFG.ArenaOrigin
+local FLOOR_Y = O.Y
+local PARK    = CFrame.new(0, 1e4, 0)
+
+--// UTIL --------------------------------------------------------------------
+local warnedProps = {}
+local function safeSet(inst, k, v)
+	local ok, err = pcall(function() inst[k] = v end)
+	if not ok then
+		local key = inst.ClassName .. "." .. tostring(k)
+		if not warnedProps[key] then
+			warnedProps[key] = true
+			warn("[VFX] konnte " .. key .. " nicht setzen: " .. tostring(err))
+		end
+	end
+end
+
+local function create(className, props)
+	local inst = Instance.new(className)
+	local parent
+	for k, v in pairs(props or {}) do
+		if k == "Parent" then parent = v else safeSet(inst, k, v) end
+	end
+	if parent then inst.Parent = parent end
+	return inst
+end
+
+local function ns(points)
+	local kps = {}
+	for _, p in ipairs(points) do
+		table.insert(kps, NumberSequenceKeypoint.new(p[1], p[2], p[3] or 0))
+	end
+	return NumberSequence.new(kps)
+end
+
+local function cs(points)
+	local kps = {}
+	for _, p in ipairs(points) do
+		table.insert(kps, ColorSequenceKeypoint.new(p[1], p[2]))
+	end
+	return ColorSequence.new(kps)
+end
+
+local function lerp(a, b, t) return a + (b - a) * t end
+local function easeOutCubic(t) return 1 - (1 - t) ^ 3 end
+local function easeInOutCubic(t)
+	if t < 0.5 then return 4 * t * t * t end
+	return 1 - ((-2 * t + 2) ^ 3) / 2
+end
+local function easeOutBack(t)
+	local c1 = 1.70158
+	local c3 = c1 + 1
+	return 1 + c3 * (t - 1) ^ 3 + c1 * (t - 1) ^ 2
+end
+
+local function randUnit()
+	local z = math.random() * 2 - 1
+	local th = math.random() * math.pi * 2
+	local r = math.sqrt(1 - z * z)
+	return Vector3.new(r * math.cos(th), r * math.sin(th), z)
+end
+
+local function basis(axis)
+	local ref = math.abs(axis.Y) < 0.95 and Vector3.yAxis or Vector3.xAxis
+	local u = axis:Cross(ref).Unit
+	local v = axis:Cross(u).Unit
+	return u, v
+end
+
+local function tween(inst, t, props, style, dir)
+	local tw = TweenService:Create(inst, TweenInfo.new(t, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props)
+	tw:Play()
+	return tw
+end
+
+--// TIME SYSTEM (Hitstop-faehig) ---------------------------------------------
+local timeScale = 1
+local updaters = {}
+
+local function addUpdater(fn) updaters[fn] = true end
+
+local function animate(duration, step, onDone)
+	local t = 0
+	addUpdater(function(dt)
+		t += dt
+		local a = math.clamp(t / duration, 0, 1)
+		step(a, dt)
+		if a >= 1 then
+			if onDone then onDone() end
+			return false
+		end
+		return true
+	end)
+end
+
+local function scaledWait(seconds)
+	local acc = 0
+	while acc < seconds do
+		acc += RunService.Heartbeat:Wait() * timeScale
+	end
+end
+
+RunService.RenderStepped:Connect(function(rawDt)
+	local dt = math.min(rawDt, 1 / 20) * timeScale
+	local list = {}
+	for fn in pairs(updaters) do table.insert(list, fn) end
+	for _, fn in ipairs(list) do
+		local ok, keep = pcall(fn, dt)
+		if not ok then
+			warn("[VFX] updater error: " .. tostring(keep))
+			updaters[fn] = nil
+		elseif keep == false then
+			updaters[fn] = nil
+		end
+	end
+end)
+
+--// OBJECT POOL --------------------------------------------------------------
+local Pool = {}
+Pool.__index = Pool
+
+function Pool.new(factory, reset, prewarm)
+	local self = setmetatable({ free = {}, factory = factory, reset = reset }, Pool)
+	for _ = 1, prewarm or 0 do table.insert(self.free, factory()) end
+	return self
+end
+
+function Pool:get()
+	return table.remove(self.free) or self.factory()
+end
+
+function Pool:release(obj)
+	if self.reset then self.reset(obj) end
+	table.insert(self.free, obj)
+end
+
+--// SCENE ------------------------------------------------------------------
+local old = workspace:FindFirstChild("VFX_TestScene")
+if old then old:Destroy() end
+local scene = create("Folder", { Name = "VFX_TestScene", Parent = workspace })
+
+local allEmitters = {}
+local function emitter(parent, props)
+	local e = create("ParticleEmitter", props)
+	e.Parent = parent
+	table.insert(allEmitters, e)
+	return e
+end
+
+local function noPhys(props)
+	props.Anchored = true
+	props.CanCollide = false
+	props.CanQuery = false
+	props.CanTouch = false
+	return props
+end
+
+-- Boden: Kacheln mit Material-/Roughness-Variation statt einer flachen Platte
+local function buildFloor()
+	local rng = Random.new(42)
+	local TILE, N = 16, 16
+	create("Part", {
+		Name = "Underlay", Size = Vector3.new(TILE * N + 8, 2, TILE * N + 8),
+		CFrame = CFrame.new(O - Vector3.new(0, 1.15, 0)), Material = Enum.Material.Basalt,
+		Color = Color3.fromRGB(10, 9, 14), Anchored = true, Parent = scene,
+	})
+	local mats = { Enum.Material.Slate, Enum.Material.Basalt, Enum.Material.Concrete, Enum.Material.Slate, Enum.Material.Pavement }
+	for ix = 0, N - 1 do
+		for iz = 0, N - 1 do
+			local x = (ix - N / 2 + 0.5) * TILE
+			local z = (iz - N / 2 + 0.5) * TILE
+			local dy = rng:NextNumber(-0.03, 0.03)
+			local shade = rng:NextNumber()
+			create("Part", {
+				Name = "Tile",
+				Size = Vector3.new(TILE - 0.18, 2, TILE - 0.18),
+				CFrame = CFrame.new(O + Vector3.new(x, dy - 1, z)) * CFrame.Angles(0, 0, math.rad(rng:NextNumber(-0.15, 0.15))),
+				Material = mats[rng:NextInteger(1, #mats)],
+				Color = Color3.fromRGB(26, 24, 32):Lerp(Color3.fromRGB(44, 41, 52), shade),
+				Reflectance = rng:NextNumber(0, 0.07),
+				Anchored = true, Parent = scene,
+			})
+		end
+	end
+end
+
+local pillars = {}
+local function makePillar(pos, height, seed)
+	local rng = Random.new(seed)
+	local model = create("Model", { Name = "Pillar", Parent = scene })
+	local stone = Color3.fromRGB(78, 74, 90):Lerp(Color3.fromRGB(56, 54, 66), rng:NextNumber())
+	local entry = { model = model, pos = pos, radius = 2.2, height = height + 3, parts = {}, lights = {}, alive = true, stone = stone }
+
+	local function add(p)
+		p.Parent = model
+		table.insert(entry.parts, { part = p, transp = p.Transparency, collide = p.CanCollide })
+		return p
+	end
+	local dark = stone:Lerp(Color3.new(0, 0, 0), 0.3)
+
+	add(create("Part", { Name = "Base", Size = Vector3.new(4.4, 1, 4.4), CFrame = CFrame.new(pos + Vector3.new(0, 0.5, 0)), Material = Enum.Material.Basalt, Color = dark, Anchored = true }))
+	add(create("Part", { Name = "Plinth", Size = Vector3.new(3.5, 0.6, 3.5), CFrame = CFrame.new(pos + Vector3.new(0, 1.3, 0)) * CFrame.Angles(0, math.rad(45), 0), Material = Enum.Material.Slate, Color = stone, Anchored = true }))
+	add(create("Part", {
+		Name = "Shaft", Shape = Enum.PartType.Cylinder, Size = Vector3.new(height, 2.6, 2.6),
+		CFrame = CFrame.new(pos + Vector3.new(0, 1.6 + height / 2, 0)) * CFrame.Angles(0, 0, math.rad(90)),
+		Material = Enum.Material.Marble, Color = stone, Reflectance = 0.03, Anchored = true,
+	}))
+	for i = 1, 3 do
+		add(create("Part", {
+			Name = "Ring", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.25, 2.85, 2.85),
+			CFrame = CFrame.new(pos + Vector3.new(0, 1.6 + height * (i / 4), 0)) * CFrame.Angles(0, 0, math.rad(90)),
+			Material = Enum.Material.Slate, Color = dark, Anchored = true,
+		}))
+	end
+	add(create("Part", {
+		Name = "Capital", Size = Vector3.new(3.7, 0.8, 3.7),
+		CFrame = CFrame.new(pos + Vector3.new(0, 2 + height, 0)) * CFrame.Angles(0, math.rad(rng:NextNumber(-8, 8)), 0),
+		Material = Enum.Material.Basalt, Color = dark, Anchored = true,
+	}))
+	if rng:NextNumber() < 0.55 then
+		local crystal = add(create("Part", {
+			Name = "Crystal", Size = Vector3.new(0.6, 1.4, 0.6),
+			CFrame = CFrame.new(pos + Vector3.new(0, 3.4 + height, 0)) * CFrame.Angles(math.rad(45), math.rad(rng:NextNumber(0, 90)), math.rad(45)),
+			Material = Enum.Material.Neon, Color = Color3.fromRGB(115, 90, 255), Anchored = true, CastShadow = false,
+		}))
+		table.insert(entry.lights, create("PointLight", { Color = Color3.fromRGB(120, 100, 255), Brightness = 1.3, Range = 15, Shadows = true, Parent = crystal }))
+	end
+	table.insert(pillars, entry)
+end
+
+local function makeRock(pos, s, seed)
+	local rng = Random.new(seed)
+	for i = 1, 4 do
+		local cls = (i == 1) and "Part" or (rng:NextNumber() < 0.5 and "WedgePart" or "CornerWedgePart")
+		create(cls, {
+			Size = Vector3.new(rng:NextNumber(0.6, 1.2) * s, rng:NextNumber(0.4, 0.9) * s, rng:NextNumber(0.6, 1.2) * s),
+			CFrame = CFrame.new(pos + Vector3.new(rng:NextNumber(-0.5, 0.5) * s, 0.25 * s, rng:NextNumber(-0.5, 0.5) * s))
+				* CFrame.Angles(rng:NextNumber(-0.35, 0.35), rng:NextNumber(0, math.pi * 2), rng:NextNumber(-0.35, 0.35)),
+			Material = Enum.Material.Rock,
+			Color = Color3.fromRGB(42, 40, 50):Lerp(Color3.fromRGB(70, 66, 80), rng:NextNumber()),
+			Anchored = true, Parent = scene,
+		})
+	end
+end
+
+local function makeRuinWall(pos, length, yaw, seed)
+	local rng = Random.new(seed)
+	local segs = math.floor(length / 6)
+	for i = 0, segs - 1 do
+		local h = rng:NextNumber(4, 16)
+		local cf = CFrame.new(pos) * CFrame.Angles(0, yaw, 0) * CFrame.new((i - segs / 2) * 6, h / 2, 0)
+		create("Part", {
+			Size = Vector3.new(5.8, h, 3), CFrame = cf * CFrame.Angles(0, 0, math.rad(rng:NextNumber(-2, 2))),
+			Material = Enum.Material.Cobblestone,
+			Color = Color3.fromRGB(38, 36, 46):Lerp(Color3.fromRGB(58, 55, 68), rng:NextNumber()),
+			Anchored = true, Parent = scene,
+		})
+	end
+end
+
+local function buildScene()
+	buildFloor()
+	local rng = Random.new(7)
+	local zs = { 22, 2, -18, -38, -58, -80 }
+	for zi, z in ipairs(zs) do
+		for _, x in ipairs({ -24, -10, 10, 24 }) do
+			makePillar(O + Vector3.new(x + rng:NextNumber(-2, 2), 0, z + rng:NextNumber(-3, 3)), rng:NextNumber(10, 16), zi * 100 + x)
+		end
+	end
+	for i, z in ipairs({ 12, -28, -68 }) do
+		makePillar(O + Vector3.new(rng:NextNumber(-3, 3), 0, z), rng:NextNumber(11, 15), 900 + i)
+	end
+	for i = 1, 18 do
+		local x = rng:NextNumber(-55, 55)
+		local z = rng:NextNumber(-100, 60)
+		if math.abs(x) > 8 then makeRock(O + Vector3.new(x, 0, z), rng:NextNumber(1.2, 3.2), 500 + i) end
+	end
+	makeRuinWall(O + Vector3.new(0, 0, -112), 140, 0, 1)
+	makeRuinWall(O + Vector3.new(-70, 0, -20), 150, math.rad(90), 2)
+	makeRuinWall(O + Vector3.new(70, 0, -20), 150, math.rad(90), 3)
+	makeRuinWall(O + Vector3.new(0, 0, 75), 140, 0, 4)
+end
+
+buildScene()
+
+--// ATMOSPHERE: Staub + Bodennebel -------------------------------------------
+local dustVol = create("Part", noPhys({ Name = "DustVolume", Size = Vector3.new(120, 18, 140), CFrame = CFrame.new(O + Vector3.new(0, 9, -15)), Transparency = 1, CastShadow = false, Parent = scene }))
+local dustEm = emitter(dustVol, {
+	Texture = TEX.spark, Rate = 45, Lifetime = NumberRange.new(8, 12), Speed = NumberRange.new(0.1, 0.5),
+	SpreadAngle = Vector2.new(180, 180), Size = ns({ { 0, 0.07, 0.03 }, { 1, 0.1, 0.04 } }),
+	Transparency = ns({ { 0, 1 }, { 0.2, 0.45 }, { 0.8, 0.55 }, { 1, 1 } }),
+	Color = cs({ { 0, Color3.fromRGB(200, 190, 255) }, { 1, Color3.fromRGB(150, 140, 200) } }),
+	LightEmission = 0.4, LightInfluence = 1, Rotation = NumberRange.new(0, 360),
+})
+local fogVol = create("Part", noPhys({ Name = "GroundFog", Size = Vector3.new(160, 1, 170), CFrame = CFrame.new(O + Vector3.new(0, 1.2, -15)), Transparency = 1, CastShadow = false, Parent = scene }))
+emitter(fogVol, {
+	Texture = TEX.smoke, Rate = 10, Lifetime = NumberRange.new(10, 14), Speed = NumberRange.new(0.2, 0.7),
+	SpreadAngle = Vector2.new(180, 10), Size = ns({ { 0, 10, 3 }, { 1, 18, 4 } }),
+	Transparency = ns({ { 0, 1 }, { 0.25, 0.88, 0.04 }, { 0.75, 0.9, 0.04 }, { 1, 1 } }),
+	Color = cs({ { 0, Color3.fromRGB(60, 50, 85) }, { 1, Color3.fromRGB(30, 26, 45) } }),
+	LightEmission = 0, LightInfluence = 1, Rotation = NumberRange.new(0, 360), RotSpeed = NumberRange.new(-6, 6),
+})
+
+--// LIGHTING + POST ----------------------------------------------------------
+for _, c in ipairs(Lighting:GetChildren()) do
+	if c:IsA("PostEffect") or c:IsA("Atmosphere") or c:IsA("Sky") then c:Destroy() end
+end
+pcall(function() Lighting.Technology = Enum.Technology.Future end)
+
+Lighting.ClockTime = 0
+Lighting.Brightness = 1.2
+Lighting.Ambient = Color3.fromRGB(10, 9, 16)
+Lighting.OutdoorAmbient = Color3.fromRGB(24, 22, 36)
+Lighting.EnvironmentDiffuseScale = 0.35
+Lighting.EnvironmentSpecularScale = 1
+Lighting.GlobalShadows = true
+safeSet(Lighting, "ShadowSoftness", 0.3)
+Lighting.ExposureCompensation = -0.15
+
+local post = {}
+post.atmo  = create("Atmosphere", { Density = 0.38, Offset = 0.1, Color = Color3.fromRGB(40, 34, 60), Decay = Color3.fromRGB(14, 10, 24), Glare = 0, Haze = 1.6, Parent = Lighting })
+post.sky   = create("Sky", { StarCount = 4000, CelestialBodiesShown = false, Parent = Lighting })
+post.bloom = create("BloomEffect", { Name = "VFX_Bloom", Intensity = 1.1, Size = 40, Threshold = 0.9, Parent = Lighting })
+post.grade = create("ColorCorrectionEffect", { Name = "VFX_Grade", Contrast = 0.14, Saturation = -0.05, Brightness = 0, TintColor = Color3.fromRGB(236, 232, 255), Parent = Lighting })
+post.flash = create("ColorCorrectionEffect", { Name = "VFX_Flash", Contrast = 0, Saturation = 0, Brightness = 0, Parent = Lighting })
+post.dof   = create("DepthOfFieldEffect", { Name = "VFX_DoF", FarIntensity = 0.22, NearIntensity = 0.12, FocusDistance = 16, InFocusRadius = 20, Parent = Lighting })
+post.rays  = create("SunRaysEffect", { Name = "VFX_Rays", Intensity = 0.015, Spread = 0.6, Parent = Lighting })
+
+local MOODS = {
+	idle    = { exposure = -0.15, contrast = 0.14, sat = -0.05, tint = Color3.fromRGB(236, 232, 255), density = 0.38, bloom = 1.1 },
+	charge  = { exposure = -0.75, contrast = 0.3,  sat = -0.3,  tint = Color3.fromRGB(222, 212, 255), density = 0.5,  bloom = 1.5 },
+	release = { exposure = -0.35, contrast = 0.24, sat = 0.05,  tint = Color3.fromRGB(242, 222, 255), density = 0.44, bloom = 1.7 },
+}
+local currentMood = MOODS.idle
+local function setMood(name, t)
+	local m = MOODS[name]
+	currentMood = m
+	tween(Lighting, t, { ExposureCompensation = m.exposure })
+	tween(post.grade, t, { Contrast = m.contrast, Saturation = m.sat, TintColor = m.tint })
+	tween(post.atmo, t, { Density = m.density })
+	tween(post.bloom, t, { Intensity = m.bloom })
+end
+
+--// SCREEN OVERLAY: Vignette, Grain, CA, Flash, Speed-Lines ------------------
+local oldGui = player:WaitForChild("PlayerGui"):FindFirstChild("VFX_Overlay")
+if oldGui then oldGui:Destroy() end
+local gui = create("ScreenGui", { Name = "VFX_Overlay", IgnoreGuiInset = true, ResetOnSpawn = false, DisplayOrder = 50, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, Parent = player.PlayerGui })
+
+local vignette = create("CanvasGroup", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, GroupTransparency = 0.15, ZIndex = 2, Parent = gui })
+local function vigEdge(size, pos, rot)
+	local f = create("Frame", { Size = size, Position = pos, BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, Parent = vignette })
+	create("UIGradient", { Rotation = rot, Transparency = ns({ { 0, 0.05 }, { 0.5, 0.72 }, { 1, 1 } }), Parent = f })
+end
+vigEdge(UDim2.fromScale(0.38, 1), UDim2.fromScale(0, 0), 0)
+vigEdge(UDim2.fromScale(0.38, 1), UDim2.fromScale(0.62, 0), 180)
+vigEdge(UDim2.fromScale(1, 0.4), UDim2.fromScale(0, 0), 90)
+vigEdge(UDim2.fromScale(1, 0.4), UDim2.fromScale(0, 0.6), -90)
+
+local grainA = create("ImageLabel", { Image = TEX.smoke, ScaleType = Enum.ScaleType.Tile, TileSize = UDim2.fromOffset(40, 40), ImageTransparency = 0.955, ImageColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1, Size = UDim2.fromScale(1.2, 1.2), Position = UDim2.fromScale(-0.1, -0.1), ZIndex = 3, Parent = gui })
+local grainB = create("ImageLabel", { Image = TEX.smoke, ScaleType = Enum.ScaleType.Tile, TileSize = UDim2.fromOffset(28, 28), ImageTransparency = 0.93, ImageColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 1, Size = UDim2.fromScale(1.2, 1.2), Position = UDim2.fromScale(-0.1, -0.1), ZIndex = 3, Parent = gui })
+
+local function caEdge(color, rot)
+	local f = create("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = color, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 4, Parent = gui })
+	create("UIGradient", { Rotation = rot, Transparency = ns({ { 0, 0 }, { 0.22, 0.85 }, { 0.5, 1 }, { 1, 1 } }), Parent = f })
+	return f
+end
+local caRed  = caEdge(Color3.fromRGB(255, 30, 60), 0)
+local caCyan = caEdge(Color3.fromRGB(40, 200, 255), 180)
+
+local flashFrame = create("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(245, 235, 255), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 6, Parent = gui })
+
+local speedLines = {}
+for i = 1, 34 do
+	speedLines[i] = create("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = Color3.fromRGB(235, 220, 255), BorderSizePixel = 0, Visible = false, ZIndex = 5, Parent = gui })
+end
+
+create("TextLabel", {
+	Text = "E  Aktivieren     R  Auto-Loop     T  Reset", Font = Enum.Font.GothamMedium, TextSize = 14,
+	TextColor3 = Color3.fromRGB(210, 200, 255), TextTransparency = 0.25, BackgroundTransparency = 1,
+	Size = UDim2.fromOffset(420, 24), Position = UDim2.new(0, 20, 1, -40), TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 8, Parent = gui,
+})
+local castButton = create("TextButton", {
+	Text = "CAST", Font = Enum.Font.GothamBold, TextSize = 18, TextColor3 = Color3.new(1, 1, 1),
+	BackgroundColor3 = Color3.fromRGB(90, 40, 170), BackgroundTransparency = 0.25, AutoButtonColor = true,
+	Size = UDim2.fromOffset(110, 46), Position = UDim2.new(1, -130, 1, -76), ZIndex = 8, Parent = gui,
+})
+create("UICorner", { CornerRadius = UDim.new(0, 12), Parent = castButton })
+create("UIStroke", { Color = Color3.fromRGB(190, 150, 255), Thickness = 1.5, Transparency = 0.3, Parent = castButton })
+
+local function vignetteTo(v, t) tween(vignette, t, { GroupTransparency = v }) end
+
+--// CAMERA: Shake (Trauma + Noise), FOV, DoF, Speed-Lines, Grain -------------
+local trauma, fovBase, fovKick, fovTarget, speedIntensity = 0, 0, 0, 0, 0
+local camT = 0
+local function addShake(a) trauma = math.min(1, trauma + a) end
+
+RunService:BindToRenderStep("VFX_Camera", Enum.RenderPriority.Camera.Value + 1, function(dt)
+	camT += dt
+	fovKick *= math.exp(-dt * 5.5)
+	fovBase += (fovTarget - fovBase) * (1 - math.exp(-dt * 5))
+	camera.FieldOfView = CFG.BaseFOV + fovBase + fovKick
+
+	trauma = math.max(0, trauma - dt * 1.5)
+	local s = trauma * trauma
+	if s > 0.0005 then
+		local f = 26
+		local ox = math.noise(camT * f, 0.3, 1.7) * 1.0 * s
+		local oy = math.noise(camT * f, 5.1, 2.3) * 1.0 * s
+		local rx = math.noise(camT * f, 13.3, 6.6) * math.rad(2.2) * s
+		local rz = math.noise(camT * f, 9.7, 4.1) * math.rad(4.5) * s
+		camera.CFrame = camera.CFrame * CFrame.new(ox, oy, 0) * CFrame.Angles(rx, 0, rz)
+	end
+
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if root then post.dof.FocusDistance = (camera.CFrame.Position - root.Position).Magnitude end
+
+	-- Film-Grain (jitternde Noise-Layer)
+	grainA.Position = UDim2.new(-0.1, math.random(-20, 20), -0.1, math.random(-20, 20))
+	grainB.Position = UDim2.new(-0.1, math.random(-14, 14), -0.1, math.random(-14, 14))
+
+	-- Radiale Speed-Lines (Motion-Blur-Ersatz)
+	local vs = camera.ViewportSize
+	for _, fr in ipairs(speedLines) do
+		if speedIntensity > 0.02 and math.random() < 0.55 then
+			local ang = math.random() * math.pi * 2
+			local rr = (0.3 + math.random() * 0.35) * math.max(vs.X, vs.Y)
+			local len = (0.08 + math.random() * 0.24) * vs.Y * speedIntensity
+			fr.Visible = true
+			fr.Size = UDim2.fromOffset(math.random(1, 3), len)
+			fr.Position = UDim2.fromOffset(vs.X / 2 + math.cos(ang) * rr, vs.Y / 2 + math.sin(ang) * rr)
+			fr.Rotation = math.deg(ang) + 90
+			fr.BackgroundTransparency = 1 - (0.2 + math.random() * 0.35) * speedIntensity
+		else
+			fr.Visible = false
+		end
+	end
+end)
+
+--// HIT FEEDBACK: Flash, CA, Hitstop -----------------------------------------
+local function chroma(strength)
+	caRed.BackgroundTransparency = 1 - 0.55 * strength
+	caCyan.BackgroundTransparency = 1 - 0.55 * strength
+	caRed.Position = UDim2.fromOffset(-10 * strength, 0)
+	caCyan.Position = UDim2.fromOffset(10 * strength, 0)
+	tween(caRed, 0.35, { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 0) })
+	tween(caCyan, 0.35, { BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 0) })
+end
+
+local hitstopToken = 0
+local function hitstop(dur)
+	hitstopToken += 1
+	local my = hitstopToken
+	timeScale = 0.03
+	for _, e in ipairs(allEmitters) do e.TimeScale = 0.05 end
+	local tracks = {}
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local animator = hum and hum:FindFirstChildOfClass("Animator")
+	if animator then
+		for _, tr in ipairs(animator:GetPlayingAnimationTracks()) do
+			tracks[tr] = tr.Speed
+			tr:AdjustSpeed(0)
+		end
+	end
+	task.delay(dur, function()
+		for tr, sp in pairs(tracks) do tr:AdjustSpeed(sp) end
+		if my == hitstopToken then
+			timeScale = 1
+			for _, e in ipairs(allEmitters) do e.TimeScale = 1 end
+		end
+	end)
+end
+
+local function impactFrame(dur, strength)
+	strength = strength or 1
+	flashFrame.BackgroundTransparency = 1 - 0.85 * strength
+	tween(flashFrame, 0.22, { BackgroundTransparency = 1 })
+	post.flash.Brightness = 0.45 * strength
+	post.flash.Contrast = 0.6 * strength
+	post.flash.Saturation = -0.55 * strength
+	tween(post.flash, 0.4, { Brightness = 0, Contrast = 0, Saturation = 0 })
+	post.bloom.Intensity = currentMood.bloom + 2 * strength
+	post.bloom.Size = 56
+	tween(post.bloom, 0.5, { Intensity = currentMood.bloom, Size = 40 })
+	chroma(strength)
+	if dur and dur > 0 then hitstop(dur) end
+end
+
+--// GLOBAL FX EMITTER (eine Instanz, per Emit() an beliebiger Position) -------
+local fxPart = create("Part", noPhys({ Name = "FXEmitter", Size = Vector3.one * 0.2, Transparency = 1, CastShadow = false, CFrame = CFrame.new(O), Parent = scene }))
+local fxAtt = create("Attachment", { Parent = fxPart })
+local FX = {}
+FX.streaks = emitter(fxAtt, {
+	Texture = TEX.spark, Rate = 0, Lifetime = NumberRange.new(0.35, 0.8), Speed = NumberRange.new(25, 58),
+	SpreadAngle = Vector2.new(180, 180), Drag = 3.2, Acceleration = Vector3.new(0, -55, 0),
+	Orientation = Enum.ParticleOrientation.VelocityParallel, Size = ns({ { 0, 0.18, 0.05 }, { 1, 0 } }),
+	Squash = ns({ { 0, 2.5 }, { 1, 1.4 } }), Color = cs({ { 0, Color3.new(1, 1, 1) }, { 0.3, CFG.PurpleCore }, { 1, CFG.Purple } }),
+	Transparency = ns({ { 0, 0 }, { 0.8, 0.2 }, { 1, 1 } }), LightEmission = 1, LightInfluence = 0, Brightness = 5, ZOffset = 1,
+})
+FX.embers = emitter(fxAtt, {
+	Texture = TEX.spark, Rate = 0, Lifetime = NumberRange.new(0.8, 1.8), Speed = NumberRange.new(4, 14),
+	SpreadAngle = Vector2.new(180, 180), Drag = 1.6, Acceleration = Vector3.new(0, 5, 0),
+	Size = ns({ { 0, 0.14, 0.06 }, { 1, 0 } }), Color = cs({ { 0, CFG.PurpleCore }, { 0.5, CFG.Purple }, { 1, Color3.fromRGB(255, 80, 160) } }),
+	Transparency = ns({ { 0, 0 }, { 0.7, 0.3, 0.2 }, { 1, 1 } }), LightEmission = 1, LightInfluence = 0, Brightness = 3,
+	Rotation = NumberRange.new(0, 360), RotSpeed = NumberRange.new(-200, 200),
+})
+FX.smoke = emitter(fxAtt, {
+	Texture = TEX.smoke, Rate = 0, Lifetime = NumberRange.new(1.2, 2.2), Speed = NumberRange.new(3, 10),
+	SpreadAngle = Vector2.new(180, 180), Drag = 2, Acceleration = Vector3.new(0, 3, 0),
+	Size = ns({ { 0, 2, 0.6 }, { 1, 7.5, 1.5 } }), Transparency = ns({ { 0, 1 }, { 0.08, 0.55, 0.15 }, { 0.5, 0.72, 0.15 }, { 1, 1 } }),
+	Color = cs({ { 0, Color3.fromRGB(60, 30, 95) }, { 1, Color3.fromRGB(16, 12, 24) } }),
+	LightEmission = 0.15, LightInfluence = 0.6, Rotation = NumberRange.new(0, 360), RotSpeed = NumberRange.new(-40, 40),
+})
+FX.flare = emitter(fxAtt, {
+	Texture = TEX.core, Rate = 0, Lifetime = NumberRange.new(0.18, 0.26), Speed = NumberRange.new(0),
+	Size = ns({ { 0, 6 }, { 1, 15 } }), Transparency = ns({ { 0, 0 }, { 1, 1 } }), Color = cs({ { 0, CFG.PurpleCore }, { 1, CFG.Purple } }),
+	LightEmission = 1, LightInfluence = 0, Brightness = 6, ZOffset = 2, Rotation = NumberRange.new(0, 360),
+})
+FX.implode = emitter(fxAtt, {
+	Texture = TEX.implode, Rate = 0, Lifetime = NumberRange.new(0.5, 0.6), Speed = NumberRange.new(0),
+	Size = ns({ { 0, 16 }, { 1, 2 } }), Transparency = ns({ { 0, 1 }, { 0.3, 0.15 }, { 1, 1 } }), Color = cs({ { 0, CFG.Purple }, { 1, CFG.PurpleCore } }),
+	LightEmission = 1, LightInfluence = 0, Brightness = 3, Rotation = NumberRange.new(0, 360), RotSpeed = NumberRange.new(-90, 90),
+})
+FX.shockBig = emitter(fxAtt, {
+	Texture = TEX.shock, Rate = 0, Lifetime = NumberRange.new(0.7), Speed = NumberRange.new(0.01),
+	EmissionDirection = Enum.NormalId.Top, Orientation = Enum.ParticleOrientation.VelocityPerpendicular,
+	Size = ns({ { 0, 2 }, { 1, 48 } }), Transparency = ns({ { 0, 0.05 }, { 0.6, 0.6 }, { 1, 1 } }),
+	Color = cs({ { 0, CFG.PurpleCore }, { 1, CFG.Purple } }), LightEmission = 1, LightInfluence = 0, Brightness = 3,
+	Rotation = NumberRange.new(0, 360),
+})
+FX.dust = emitter(fxAtt, {
+	Texture = TEX.smoke, Rate = 0, Lifetime = NumberRange.new(0.8, 1.6), Speed = NumberRange.new(6, 16),
+	EmissionDirection = Enum.NormalId.Top, SpreadAngle = Vector2.new(80, 80), Drag = 3, Acceleration = Vector3.new(0, -2, 0),
+	Size = ns({ { 0, 1.2, 0.4 }, { 1, 4.5, 1 } }), Transparency = ns({ { 0, 1 }, { 0.1, 0.55, 0.15 }, { 1, 1 } }),
+	Color = cs({ { 0, Color3.fromRGB(70, 62, 85) }, { 1, Color3.fromRGB(35, 32, 42) } }),
+	LightEmission = 0, LightInfluence = 1, Rotation = NumberRange.new(0, 360), RotSpeed = NumberRange.new(-30, 30),
+})
+
+local function fxAt(pos, name, n)
+	fxAtt.WorldPosition = pos
+	FX[name]:Emit(n)
+end
+
+--// POOLS: Distortion, Debris, Trench ---------------------------------------
+local glassPool = Pool.new(function()
+	return create("Part", noPhys({
+		Name = "Distortion", Shape = Enum.PartType.Ball, Material = Enum.Material.Glass, Color = Color3.fromRGB(210, 190, 255),
+		Reflectance = 0.15, Transparency = 1, Size = Vector3.one, CastShadow = false, CFrame = PARK, Parent = scene,
+	}))
+end, function(p) p.Transparency = 1; p.CFrame = PARK end, 4)
+
+local function distortionSphere(pos, from, to, dur)
+	local p = glassPool:get()
+	animate(dur, function(a)
+		p.Size = Vector3.one * lerp(from, to, easeOutCubic(a))
+		p.CFrame = CFrame.new(pos)
+		p.Transparency = lerp(0.3, 1, a ^ 0.8)
+	end, function() glassPool:release(p) end)
+end
+
+local debrisPool = Pool.new(function()
+	return create("Part", {
+		Name = "Debris", Size = Vector3.one, Material = Enum.Material.Basalt, Anchored = true, CanCollide = false,
+		CanQuery = false, CanTouch = false, CastShadow = true, Transparency = 1, CFrame = PARK, Parent = scene,
+	})
+end, function(p)
+	p.AssemblyLinearVelocity = Vector3.zero
+	p.AssemblyAngularVelocity = Vector3.zero
+	p.Anchored = true
+	p.CanCollide = false
+	p.Transparency = 1
+	p.Material = Enum.Material.Basalt
+	p.CFrame = PARK
+end, 80)
+
+local trenchPool = Pool.new(function()
+	return {
+		dark = create("Part", noPhys({ Name = "Trench", Material = Enum.Material.Basalt, Color = Color3.fromRGB(12, 8, 18), Size = Vector3.new(1, 0.08, 1), Transparency = 1, CFrame = PARK, Parent = scene })),
+		glow = create("Part", noPhys({ Name = "TrenchGlow", Material = Enum.Material.Neon, Color = CFG.Purple, Size = Vector3.new(1, 0.1, 1), Transparency = 1, CastShadow = false, CFrame = PARK, Parent = scene })),
+	}
+end, function(o)
+	o.dark.CFrame = PARK; o.glow.CFrame = PARK
+	o.dark.Transparency = 1; o.glow.Transparency = 1
+end, 2)
+local activeTrenches = {}
+
+--// ORB ---------------------------------------------------------------------
+local Orb = {}
+Orb.__index = Orb
+
+function Orb.new(def)
+	local self = setmetatable({}, Orb)
+	self.def = def
+	self.radius = def.radius
+	self.appliedRadius = -1
+	self.alpha = 0
+	self.dissolve = 0
+	self.cf = CFrame.new(O + Vector3.new(0, -60, 0))
+	self.t = math.random() * 10
+	self.folder = create("Folder", { Name = def.name, Parent = scene })
+	self.layers = {}
+
+	local function layer(name, factor, mat, color, transp, spin, isCore)
+		local p = create("Part", noPhys({ Name = name, Shape = Enum.PartType.Ball, Size = Vector3.one, Material = mat, Color = color, Transparency = 1, CastShadow = false, CFrame = PARK, Parent = self.folder }))
+		table.insert(self.layers, { part = p, factor = factor, transp = transp, spin = spin, isCore = isCore })
+		return p
+	end
+	self.core = layer("Core", 0.9, Enum.Material.Neon, def.core, 0, Vector3.zero, true)
+	layer("Halo", 1.35, Enum.Material.Neon, def.main, 0.6, Vector3.zero, true)
+	layer("Shell", 1.9, Enum.Material.ForceField, def.main, 0, Vector3.new(1.3, 2.1, 0.4), false)
+	layer("ShellB", 2.25, Enum.Material.ForceField, def.accentA, 0.1, Vector3.new(-1.7, 0.6, 1.1), false)
+	if def.accentB then layer("ShellC", 2.1, Enum.Material.ForceField, def.accentB, 0.1, Vector3.new(0.8, -1.9, -0.7), false) end
+
+	self.emitShell = create("Part", noPhys({ Name = "EmitShell", Shape = Enum.PartType.Ball, Size = Vector3.one, Transparency = 1, CastShadow = false, CFrame = PARK, Parent = self.folder }))
+	self.att = create("Attachment", { Name = "Center", Parent = self.core })
+	self.light = create("PointLight", { Color = def.main, Brightness = 0, Range = 12, Shadows = true, Parent = self.core })
+
+	self.flow = emitter(self.emitShell, {
+		Shape = Enum.ParticleEmitterShape.Sphere, ShapeStyle = Enum.ParticleEmitterShapeStyle.Surface,
+		ShapeInOut = def.inward and Enum.ParticleEmitterShapeInOut.Inward or Enum.ParticleEmitterShapeInOut.Outward,
+		Texture = TEX.spark, Orientation = Enum.ParticleOrientation.VelocityParallel, Rate = def.flowRate or 70, Enabled = false,
+		Lifetime = NumberRange.new(0.32, 0.48), Drag = def.inward and 0 or 5,
+		Color = cs({ { 0, def.core }, { 0.5, def.main }, { 1, def.main } }), Transparency = ns({ { 0, 0.2 }, { 0.7, 0.3 }, { 1, 1 } }),
+		Squash = ns({ { 0, 2 }, { 1, 1 } }), LightEmission = 1, LightInfluence = 0, Brightness = 3, ZOffset = 0.2,
+	})
+	self.wisp = emitter(self.att, {
+		Texture = TEX.smoke, Rate = 42, Enabled = false, Lifetime = NumberRange.new(0.45, 0.85),
+		SpreadAngle = Vector2.new(180, 180), Rotation = NumberRange.new(0, 360), RotSpeed = NumberRange.new(-140, 140),
+		Color = cs({ { 0, def.core }, { 0.35, def.main }, { 1, def.main:Lerp(Color3.new(0, 0, 0), 0.6) } }),
+		-- Erosion-Kurve: schnelles Einblenden, verrauschtes Halten, weiches Ausfressen
+		Transparency = ns({ { 0, 1 }, { 0.12, 0.35, 0.15 }, { 0.55, 0.55, 0.25 }, { 0.85, 0.85, 0.1 }, { 1, 1 } }),
+		LightEmission = 1, LightInfluence = 0, Brightness = 2,
+	})
+	self.flare = emitter(self.att, {
+		Texture = TEX.core, Rate = 18, Enabled = false, Lifetime = NumberRange.new(0.15, 0.25), Speed = NumberRange.new(0),
+		LockedToPart = true, Rotation = NumberRange.new(0, 360), Transparency = ns({ { 0, 0.35 }, { 1, 1 } }),
+		Color = cs({ { 0, def.core }, { 1, def.main } }), LightEmission = 1, LightInfluence = 0, Brightness = 3, ZOffset = 1,
+	})
+	self.sparks = emitter(self.att, {
+		Texture = TEX.spark, Rate = 0, Lifetime = NumberRange.new(0.3, 0.65), SpreadAngle = Vector2.new(180, 180),
+		Drag = 2.5, Acceleration = Vector3.new(0, -35, 0), Orientation = Enum.ParticleOrientation.VelocityParallel,
+		Squash = ns({ { 0, 2.2 }, { 1, 1 } }), Color = cs({ { 0, def.core }, { 1, def.main } }),
+		Transparency = ns({ { 0, 0 }, { 1, 1 } }), LightEmission = 1, LightInfluence = 0, Brightness = 4,
+	})
+
+	-- Orbiter mit Ribbon-Trails
+	self.orbiters = {}
+	local rng = Random.new(def.seed)
+	for i = 1, def.orbiters or 3 do
+		local col = def.orbColors[(i - 1) % #def.orbColors + 1]
+		local p = create("Part", noPhys({ Name = "Orbiter", Shape = Enum.PartType.Ball, Size = Vector3.one * 0.12, Material = Enum.Material.Neon, Color = col, Transparency = 1, CastShadow = false, CFrame = PARK, Parent = self.folder }))
+		local a0 = create("Attachment", { Parent = p })
+		local a1 = create("Attachment", { Parent = p })
+		local tr = create("Trail", {
+			Attachment0 = a0, Attachment1 = a1, Lifetime = 0.22, Enabled = false, FaceCamera = true, MinLength = 0.02,
+			Color = cs({ { 0, Color3.new(1, 1, 1) }, { 0.25, col }, { 1, col } }), Transparency = ns({ { 0, 0 }, { 1, 1 } }),
+			WidthScale = ns({ { 0, 1 }, { 1, 0 } }), LightEmission = 1, LightInfluence = 0, Brightness = 3,
+			Parent = p,
+		})
+		local axis = Vector3.new(rng:NextNumber(-1, 1), rng:NextNumber(-1, 1), rng:NextNumber(-1, 1))
+		if axis.Magnitude < 0.1 then axis = Vector3.yAxis end
+		local u, v = basis(axis.Unit)
+		table.insert(self.orbiters, {
+			part = p, a0 = a0, a1 = a1, trail = tr, u = u, v = v, on = false,
+			theta = rng:NextNumber(0, math.pi * 2), speed = rng:NextNumber(6, 10) * (rng:NextNumber() < 0.5 and -1 or 1),
+			dist = rng:NextNumber(1.2, 1.55), w = 0.12,
+		})
+	end
+	return self
+end
+
+function Orb:applyEmitterScale(r)
+	local def = self.def
+	self.flow.Size = ns({ { 0, 0.06 * r }, { 0.35, 0.2 * r }, { 1, 0 } })
+	self.flow.Speed = def.inward and NumberRange.new(6 * r, 8 * r) or NumberRange.new(7 * r, 12 * r)
+	self.wisp.Size = ns({ { 0, 0.7 * r, 0.15 * r }, { 1, 2.1 * r, 0.5 * r } })
+	self.wisp.Speed = NumberRange.new(0.4 * r, 1.4 * r)
+	self.flare.Size = ns({ { 0, 2.6 * r }, { 1, 3.4 * r } })
+	self.sparks.Size = ns({ { 0, 0.08 + 0.06 * r, 0.03 }, { 1, 0 } })
+	self.sparks.Speed = NumberRange.new(10 + 6 * r, 22 + 12 * r)
+	self.light.Range = math.clamp(10 * r, 8, 60)
+	self.appliedRadius = r
+end
+
+function Orb:burst(n) self.sparks:Emit(n) end
+
+function Orb:update(dt)
+	if self.alpha <= 0.001 and not self.wasVisible then return end
+	self.t += dt
+	local t, a, d = self.t, self.alpha, self.dissolve
+	local seed = self.def.seed
+	local pulse = 1 + 0.05 * math.sin(t * 23) + 0.05 * math.noise(t * 6, seed, 0.5)
+	local r = self.radius * pulse
+	local cf = self.cf
+	local pop = a ^ 0.4
+
+	for _, L in ipairs(self.layers) do
+		local mul = L.isCore and (1 - 0.9 * d) or (1 + 0.55 * d)
+		L.part.Size = Vector3.one * math.max(0.05, L.factor * r * pop * mul)
+		L.part.CFrame = cf * CFrame.Angles(t * L.spin.X, t * L.spin.Y, t * L.spin.Z)
+		L.part.Transparency = 1 - (1 - L.transp) * a
+	end
+	self.emitShell.Size = Vector3.one * math.max(0.1, r * (self.def.inward and 4.5 or 0.6))
+	self.emitShell.CFrame = cf
+
+	if self.appliedRadius < 0 or math.abs(self.radius - self.appliedRadius) / self.appliedRadius > 0.06 then
+		self:applyEmitterScale(self.radius)
+	end
+
+	local on = a > 0.35
+	self.flow.Enabled = on and d < 0.2
+	self.wisp.Enabled = on
+	self.flare.Enabled = on and d < 0.5
+	self.light.Brightness = a * self.def.lightBrightness * (0.85 + 0.15 * math.sin(t * 31))
+
+	-- prozedurales Noise-Feld fuer die Wisps
+	self.wisp.Acceleration = Vector3.new(
+		math.noise(t * 1.3, 1, seed),
+		math.noise(t * 1.3, 2, seed) + 0.4,
+		math.noise(t * 1.3, 3, seed)
+	) * 6 * self.radius
+
+	for _, ob in ipairs(self.orbiters) do
+		ob.theta += dt * ob.speed
+		local R = r * ob.dist * (1 + 0.6 * d)
+		ob.part.CFrame = CFrame.new(cf.Position + (ob.u * math.cos(ob.theta) + ob.v * math.sin(ob.theta)) * R)
+		ob.part.Transparency = on and 0 or 1
+		local w = ob.w * self.radius
+		ob.a0.Position = Vector3.new(0, w * 0.5, 0)
+		ob.a1.Position = Vector3.new(0, -w * 0.5, 0)
+		if on ~= ob.on then
+			ob.on = on
+			ob.trail.Enabled = on
+			if on then ob.trail:Clear() end
+		end
+	end
+	self.wasVisible = a > 0.001
+	if not self.wasVisible then
+		for _, L in ipairs(self.layers) do L.part.CFrame = PARK end
+		self.emitShell.CFrame = PARK
+	end
+end
+
+local blue = Orb.new({
+	name = "OrbBlue", radius = 0.55, main = CFG.Blue, core = CFG.BlueCore, accentA = Color3.fromRGB(40, 90, 255),
+	inward = true, flowRate = 80, orbiters = 3, orbColors = { CFG.BlueCore, CFG.Blue }, lightBrightness = 5, seed = 11,
+})
+local red = Orb.new({
+	name = "OrbRed", radius = 0.55, main = CFG.Red, core = CFG.RedCore, accentA = Color3.fromRGB(255, 100, 40),
+	inward = false, flowRate = 70, orbiters = 3, orbColors = { CFG.RedCore, CFG.Red }, lightBrightness = 5, seed = 23,
+})
+local purple = Orb.new({
+	name = "OrbPurple", radius = 1, main = CFG.Purple, core = CFG.PurpleCore,
+	accentA = Color3.fromRGB(90, 110, 255), accentB = Color3.fromRGB(255, 60, 120),
+	inward = true, flowRate = 110, orbiters = 6, orbColors = { CFG.Blue, CFG.Red, CFG.PurpleCore }, lightBrightness = 9, seed = 37,
+})
+local orbs = { blue, red, purple }
+
+addUpdater(function(dt)
+	for _, o in ipairs(orbs) do o:update(dt) end
+	return true
+end)
+
+-- Energie-Link zwischen blau und rot (Merge-Phase)
+local linkBeam = create("Beam", {
+	Attachment0 = blue.att, Attachment1 = red.att, Enabled = false, Segments = 24, FaceCamera = true,
+	Width0 = 0.3, Width1 = 0.3, Color = cs({ { 0, CFG.Blue }, { 0.5, CFG.PurpleCore }, { 1, CFG.Red } }),
+	Transparency = ns({ { 0, 0.1 }, { 0.5, 0 }, { 1, 0.1 } }), LightEmission = 1, LightInfluence = 0, Brightness = 4,
+	Parent = blue.core,
+})
+
+-- Blitzboegen um die lila Kugel
+local arcs = {}
+for i = 1, 5 do
+	local a0 = create("Attachment", { Parent = purple.core })
+	local a1 = create("Attachment", { Parent = purple.core })
+	local b = create("Beam", {
+		Attachment0 = a0, Attachment1 = a1, Enabled = false, Segments = 14, FaceCamera = true,
+		Color = cs({ { 0, CFG.PurpleCore }, { 0.5, i % 2 == 0 and CFG.Blue or CFG.Red }, { 1, CFG.PurpleCore } }),
+		Transparency = ns({ { 0, 0.3 }, { 0.5, 0 }, { 1, 0.3 } }), LightEmission = 1, LightInfluence = 0, Brightness = 5,
+		Parent = purple.core,
+	})
+	arcs[i] = { a0 = a0, a1 = a1, beam = b }
+end
+
+-- Ribbon-Trail der Projektil-Kugel
+local pTA0 = create("Attachment", { Parent = purple.core })
+local pTA1 = create("Attachment", { Parent = purple.core })
+local purpleTrail = create("Trail", {
+	Attachment0 = pTA0, Attachment1 = pTA1, Enabled = false, Lifetime = 0.4, FaceCamera = true, MinLength = 0.05,
+	Color = cs({ { 0, CFG.PurpleCore }, { 0.3, CFG.Purple }, { 1, CFG.PurpleDark } }),
+	Transparency = ns({ { 0, 0.15 }, { 0.6, 0.6 }, { 1, 1 } }), WidthScale = ns({ { 0, 1 }, { 1, 0.3 } }),
+	LightEmission = 1, LightInfluence = 0, Brightness = 3, Parent = purple.core,
+})
+
+local arcTimer = 0
+addUpdater(function(dt)
+	local r = purple.radius
+	local on = purple.alpha > 0.3 and purple.dissolve < 0.6
+	arcTimer += dt
+	if arcTimer > 0.045 then
+		arcTimer = 0
+		for _, arc in ipairs(arcs) do
+			if on and math.random() < 0.7 then
+				arc.beam.Enabled = true
+				arc.a0.Position = randUnit() * r * 1.05
+				arc.a1.Position = randUnit() * r * 1.15
+				arc.beam.CurveSize0 = (math.random() - 0.5) * r * 2
+				arc.beam.CurveSize1 = (math.random() - 0.5) * r * 2
+				arc.beam.Width0 = 0.04 + math.random() * 0.06 * r
+				arc.beam.Width1 = 0.02 + math.random() * 0.04 * r
+			else
+				arc.beam.Enabled = false
+			end
+		end
+	end
+	pTA0.Position = Vector3.new(0, r * 0.8, 0)
+	pTA1.Position = Vector3.new(0, -r * 0.8, 0)
+
+	if linkBeam.Enabled then
+		linkBeam.CurveSize0 = (math.random() - 0.5) * 1.6
+		linkBeam.CurveSize1 = (math.random() - 0.5) * 1.6
+	end
+	return true
+end)
+
+local function fadeOrb(orb, target, dur)
+	if dur <= 0 then orb.alpha = target return end
+	local from = orb.alpha
+	animate(dur, function(a) orb.alpha = lerp(from, target, easeOutCubic(a)) end)
+end
+
+--// RIM LIGHT + HIGHLIGHT (Fresnel-Kante) ------------------------------------
+local rimPart = create("Part", noPhys({ Name = "RimLight", Size = Vector3.one * 0.2, Transparency = 1, CastShadow = false, CFrame = PARK, Parent = scene }))
+local rimLight = create("SpotLight", { Face = Enum.NormalId.Front, Angle = 80, Range = 18, Brightness = 2, Color = Color3.fromRGB(140, 120, 255), Shadows = false, Parent = rimPart })
+local highlight
+
+addUpdater(function()
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if root then
+		local away = root.Position - camera.CFrame.Position
+		away = Vector3.new(away.X, 0, away.Z)
+		away = away.Magnitude > 0.1 and away.Unit or Vector3.zAxis
+		local pos = root.Position + away * 5 + Vector3.new(0, 3.5, 0)
+		rimPart.CFrame = CFrame.lookAt(pos, root.Position + Vector3.new(0, 1, 0))
+	end
+	return true
+end)
+
+--// CHARACTER RIG + POSES (prozedural, R15) ----------------------------------
+local origC0 = setmetatable({}, { __mode = "k" })
+
+local function getRig(char)
+	local rig = {}
+	rig.hum = char:FindFirstChildOfClass("Humanoid")
+	rig.root = char:FindFirstChild("HumanoidRootPart")
+	if rig.hum and rig.hum.RigType == Enum.HumanoidRigType.R15 then
+		rig.r15 = true
+		rig.rHand = char:FindFirstChild("RightHand")
+		rig.lHand = char:FindFirstChild("LeftHand")
+		local rua, lua, ut = char:FindFirstChild("RightUpperArm"), char:FindFirstChild("LeftUpperArm"), char:FindFirstChild("UpperTorso")
+		rig.rShoulder = rua and rua:FindFirstChild("RightShoulder")
+		rig.lShoulder = lua and lua:FindFirstChild("LeftShoulder")
+		rig.waist = ut and ut:FindFirstChild("Waist")
+		for _, m in ipairs({ rig.rShoulder, rig.lShoulder, rig.waist }) do
+			if m and not origC0[m] then origC0[m] = m.C0 end
+		end
+	else
+		rig.rHand = char:FindFirstChild("Right Arm")
+		rig.lHand = char:FindFirstChild("Left Arm")
+	end
+	return rig
+end
+
+local POSES = {
+	charge = { r = CFrame.Angles(math.rad(75), 0, math.rad(38)),  l = CFrame.Angles(math.rad(75), 0, math.rad(-38)), w = CFrame.Angles(0, 0, 0) },
+	merge  = { r = CFrame.Angles(math.rad(92), 0, math.rad(-14)), l = CFrame.Angles(math.rad(92), 0, math.rad(14)),  w = CFrame.Angles(math.rad(-4), 0, 0) },
+	launch = { r = CFrame.Angles(math.rad(92), 0, math.rad(-6)),  l = CFrame.Angles(math.rad(-15), 0, math.rad(-12)), w = CFrame.Angles(0, math.rad(22), 0) },
+	rest   = { r = CFrame.identity, l = CFrame.identity, w = CFrame.identity },
+}
+
+local function setPose(rig, name, dur)
+	if not rig.r15 then return end
+	local pose = POSES[name]
+	local joints = { { rig.rShoulder, pose.r }, { rig.lShoulder, pose.l }, { rig.waist, pose.w } }
+	local from, to = {}, {}
+	for i, j in ipairs(joints) do
+		if j[1] and origC0[j[1]] then
+			from[i] = j[1].C0
+			to[i] = origC0[j[1]] * j[2]
+		end
+	end
+	animate(dur, function(a)
+		local e = easeOutCubic(a)
+		for i, j in ipairs(joints) do
+			if from[i] and j[1].Parent then j[1].C0 = from[i]:Lerp(to[i], e) end
+		end
+	end)
+end
+
+--// PILLAR ERASE (Erosion + Funken-Physik) -----------------------------------
+local function erasePillar(pl, orbPos, dir)
+	if not pl.alive then return end
+	pl.alive = false
+	for _, e in ipairs(pl.parts) do
+		e.part.Transparency = 1
+		e.part.CanCollide = false
+	end
+	for _, l in ipairs(pl.lights) do l.Enabled = false end
+
+	local center = pl.pos + Vector3.new(0, pl.height * 0.5, 0)
+	fxAt(center, "streaks", 35)
+	fxAt(center, "embers", 25)
+	fxAt(center, "smoke", 6)
+
+	for _ = 1, 22 do
+		local d = debrisPool:get()
+		local s = 0.5 + math.random() * 1.1
+		local baseSize = Vector3.new(s, s * (0.6 + math.random() * 0.8), s * (0.6 + math.random() * 0.6))
+		d.Size = baseSize
+		d.Color = pl.stone
+		d.Material = Enum.Material.Basalt
+		d.CFrame = CFrame.new(pl.pos + Vector3.new((math.random() - 0.5) * 2.4, 1 + math.random() * pl.height, (math.random() - 0.5) * 2.4))
+			* CFrame.Angles(math.random() * 6, math.random() * 6, math.random() * 6)
+		d.Transparency = 0
+		d.Anchored = false
+		d.CanCollide = true
+		local away = d.Position - orbPos
+		away = Vector3.new(away.X, 0, away.Z)
+		away = away.Magnitude > 0.01 and away.Unit or Vector3.xAxis
+		d.AssemblyLinearVelocity = away * (16 + math.random() * 20) + dir * (28 + math.random() * 30) + Vector3.new(0, 8 + math.random() * 24, 0)
+		d.AssemblyAngularVelocity = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5) * 22
+
+		local delayT = 0.05 + math.random() * 0.5
+		local life = 0.9 + math.random() * 1.0
+		task.delay(delayT, function()
+			animate(life, function(a)
+				local glow = math.min(1, a * 2.2)
+				d.Color = pl.stone:Lerp(CFG.Purple, glow):Lerp(CFG.PurpleCore, math.max(0, a * 2 - 1))
+				if a > 0.3 and d.Material ~= Enum.Material.Neon then d.Material = Enum.Material.Neon end
+				d.Size = baseSize * math.max(0.05, 1 - a ^ 1.6)
+				d.Transparency = a ^ 3
+			end, function() debrisPool:release(d) end)
+		end)
+	end
+end
+
+local function resetScene()
+	for _, pl in ipairs(pillars) do
+		if not pl.alive then
+			pl.alive = true
+			for _, e in ipairs(pl.parts) do
+				e.part.Transparency = e.transp
+				e.part.CanCollide = e.collide
+			end
+			for _, l in ipairs(pl.lights) do l.Enabled = true end
+		end
+	end
+	for _, tr in ipairs(activeTrenches) do trenchPool:release(tr) end
+	table.clear(activeTrenches)
+end
+
+--// THE CAST ----------------------------------------------------------------
+local casting = false
+
+local function cast()
+	if casting then return end
+	local char = player.Character
+	if not char then return end
+	local rig = getRig(char)
+	if not (rig.hum and rig.root and rig.rHand and rig.lHand) or rig.hum.Health <= 0 then return end
+	casting = true
+
+	local hum, root = rig.hum, rig.root
+	local saved = { ws = hum.WalkSpeed, jp = hum.JumpPower, jh = hum.JumpHeight, ar = hum.AutoRotate }
+	hum.WalkSpeed = 0
+	hum.JumpPower = 0
+	hum.JumpHeight = 0
+	hum.AutoRotate = false
+
+	local look = camera.CFrame.LookVector
+	local flat = Vector3.new(look.X, 0, look.Z)
+	flat = flat.Magnitude > 0.01 and flat.Unit or Vector3.new(0, 0, -1)
+	root.CFrame = CFrame.lookAt(root.Position, root.Position + flat)
+	root.AssemblyLinearVelocity = Vector3.zero
+	local rightV = root.CFrame.RightVector
+
+	local function handPos(hand, gripName, side)
+		local g = hand:FindFirstChild(gripName)
+		local base = g and g.WorldPosition or hand.Position
+		return base + Vector3.new(0, 0.45, 0) + rightV * 0.25 * side + flat * 0.25
+	end
+
+	------------------------------------------------------------ 1. CHARGE
+	setMood("charge", 0.6)
+	vignetteTo(0, 0.6)
+	fovTarget = -7
+	setPose(rig, "charge", 0.35)
+	blue.radius, red.radius = 0.5, 0.5
+	blue.cf = CFrame.new(handPos(rig.lHand, "LeftGripAttachment", -1))
+	red.cf = CFrame.new(handPos(rig.rHand, "RightGripAttachment", 1))
+	fadeOrb(blue, 1, 0.35)
+	fadeOrb(red, 1, 0.35)
+
+	local phase = "hold"
+	local mergeA = 0
+	local P, startB, startR
+
+	addUpdater(function()
+		if phase == "hold" then
+			blue.cf = CFrame.new(handPos(rig.lHand, "LeftGripAttachment", -1))
+			red.cf = CFrame.new(handPos(rig.rHand, "RightGripAttachment", 1))
+			return true
+		elseif phase == "merge" then
+			local e = easeInOutCubic(mergeA)
+			local ang = mergeA * math.pi * 3
+			local off = (rightV * math.cos(ang) + Vector3.yAxis * math.sin(ang)) * 1.1 * math.sin(math.pi * e)
+			blue.cf = CFrame.new(startB:Lerp(P, e) + off)
+			red.cf = CFrame.new(startR:Lerp(P, e) - off)
+			return true
+		end
+		return false
+	end)
+
+	local sparkAcc = 0
+	animate(1.25, function(a, dt)
+		blue.radius = lerp(0.5, 0.8, easeOutCubic(a))
+		red.radius = blue.radius
+		trauma = math.max(trauma, 0.12 + 0.2 * a)
+		sparkAcc += dt
+		if sparkAcc > 0.12 then
+			sparkAcc = 0
+			blue:burst(4)
+			red:burst(6)
+		end
+		if highlight then
+			highlight.OutlineColor = CFG.Blue:Lerp(CFG.Red, 0.5 + 0.5 * math.sin(os.clock() * 12))
+			highlight.OutlineTransparency = lerp(0.75, 0.2, a)
+		end
+		rimLight.Brightness = lerp(2, 4.5, a)
+		rimLight.Color = CFG.Blue:Lerp(CFG.Red, 0.5 + 0.5 * math.sin(os.clock() * 7))
+	end)
+	scaledWait(1.25)
+
+	------------------------------------------------------------ 2. MERGE
+	P = (root.CFrame * CFrame.new(0, 1.4, -3.2)).Position
+	startB, startR = blue.cf.Position, red.cf.Position
+	phase = "merge"
+	setPose(rig, "merge", 0.3)
+	linkBeam.Enabled = true
+	animate(0.6, function(a)
+		mergeA = a
+		trauma = math.max(trauma, 0.25 + 0.3 * a)
+		fovTarget = lerp(-7, -12, a)
+		linkBeam.Width0 = 0.15 + 0.35 * a
+		linkBeam.Width1 = linkBeam.Width0
+	end)
+	scaledWait(0.6)
+	phase = "done"
+	linkBeam.Enabled = false
+
+	------------------------------------------------------------ 3. FUSION IMPACT
+	fadeOrb(blue, 0, 0)
+	fadeOrb(red, 0, 0)
+	purple.cf = CFrame.new(P)
+	purple.radius = 0.6
+	purple.dissolve = 0
+	purple.alpha = 1
+
+	impactFrame(0.12, 1)
+	addShake(0.6)
+	fovKick += 9
+	distortionSphere(P, 1, 18, 0.55)
+	fxAt(P, "streaks", 70)
+	fxAt(P, "embers", 30)
+	fxAt(P, "flare", 2)
+	purple:burst(40)
+	setMood("release", 0.4)
+	if highlight then highlight.OutlineColor = CFG.Purple end
+	rimLight.Color = CFG.Purple
+	scaledWait(0.12)
+
+	------------------------------------------------------------ 4. GROW
+	fxAt(P, "implode", 2)
+	animate(0.8, function(a)
+		purple.radius = lerp(0.6, 2.0, easeOutBack(a))
+		purple.cf = CFrame.new(P + Vector3.new(0, math.sin(a * math.pi) * 0.25, 0))
+		trauma = math.max(trauma, 0.3)
+	end)
+	scaledWait(0.45)
+	setPose(rig, "launch", 0.2)
+	scaledWait(0.35)
+
+	------------------------------------------------------------ 5. LAUNCH
+	local S = P
+	local Rmax = CFG.ProjectileRadius
+	local endY = FLOOR_Y + Rmax * 0.55
+	impactFrame(0.07, 0.8)
+	addShake(0.85)
+	fovKick += 18
+	speedIntensity = 1
+	tween(post.dof, 0.2, { FarIntensity = 0.5 })
+	local feet = Vector3.new(root.Position.X, FLOOR_Y + 0.15, root.Position.Z)
+	fxAt(feet, "shockBig", 1)
+	fxAt(feet, "dust", 25)
+	root.AssemblyLinearVelocity = -flat * 28
+	purpleTrail.Enabled = true
+	purpleTrail:Clear()
+
+	local trench = trenchPool:get()
+	table.insert(activeTrenches, trench)
+	trench.dark.Transparency = 0
+	trench.glow.Transparency = 0.15
+
+	local acc = 0
+	animate(CFG.ProjectileTime, function(a, dt)
+		local dist = CFG.ProjectileRange * (0.65 * a + 0.35 * a * a)
+		local grow = easeOutCubic(math.clamp(a / 0.18, 0, 1))
+		purple.radius = lerp(2.0, Rmax, grow)
+		local pos = S + flat * dist
+		pos = Vector3.new(pos.X, lerp(S.Y, endY, grow), pos.Z)
+		purple.cf = CFrame.lookAt(pos, pos + flat)
+
+		local startG = Vector3.new(S.X, FLOOR_Y + 0.06, S.Z) + flat * 2
+		local endG = Vector3.new(pos.X, FLOOR_Y + 0.06, pos.Z)
+		local len = math.max(0.1, (endG - startG):Dot(flat))
+		local mid = startG + flat * (len / 2)
+		local w = purple.radius * 1.5
+		trench.dark.Size = Vector3.new(w, 0.08, len)
+		trench.dark.CFrame = CFrame.lookAt(mid, mid + flat)
+		trench.glow.Size = Vector3.new(w * 0.3, 0.1, len)
+		trench.glow.CFrame = trench.dark.CFrame + Vector3.new(0, 0.02, 0)
+
+		for _, pl in ipairs(pillars) do
+			if pl.alive then
+				local dx = Vector3.new(pl.pos.X - pos.X, 0, pl.pos.Z - pos.Z).Magnitude
+				if dx < purple.radius + pl.radius then
+					erasePillar(pl, pos, flat)
+					addShake(0.22)
+					fovKick += 2
+				end
+			end
+		end
+
+		acc += dt
+		if acc > 0.03 then
+			acc = 0
+			local g = Vector3.new(pos.X, FLOOR_Y + 0.2, pos.Z)
+			fxAt(g + rightV * purple.radius * 0.8, "dust", 2)
+			fxAt(g - rightV * purple.radius * 0.8, "dust", 2)
+			fxAt(g, "embers", 4)
+		end
+		trauma = math.max(trauma, 0.45 * (1 - a) + 0.15)
+		speedIntensity = 1 - a * 0.6
+	end)
+	scaledWait(CFG.ProjectileTime)
+
+	------------------------------------------------------------ 6. DISSOLVE
+	local endPos = purple.cf.Position
+	speedIntensity = 0
+	purpleTrail.Enabled = false
+	distortionSphere(endPos, Rmax * 1.5, Rmax * 5, 0.75)
+	fxAt(Vector3.new(endPos.X, FLOOR_Y + 0.15, endPos.Z), "shockBig", 1)
+	fxAt(endPos, "streaks", 60)
+	fxAt(endPos, "smoke", 18)
+	purple.wisp:Emit(30)
+	impactFrame(0, 0.45)
+	addShake(0.4)
+	fovKick += 6
+	animate(0.8, function(a)
+		purple.dissolve = a
+		purple.alpha = 1 - a ^ 1.5
+		purple.radius = Rmax * (1 + 0.15 * a)
+	end, function()
+		purple.alpha = 0
+		purple.dissolve = 0
+	end)
+	tween(trench.glow, 2.5, { Transparency = 1 })
+
+	setMood("idle", 1.2)
+	fovTarget = 0
+	vignetteTo(0.15, 1)
+	tween(post.dof, 0.8, { FarIntensity = 0.22 })
+	setPose(rig, "rest", 0.5)
+	if highlight then tween(highlight, 0.8, { OutlineTransparency = 0.75, OutlineColor = Color3.fromRGB(150, 130, 255) }) end
+	tween(rimLight, 0.8, { Brightness = 2, Color = Color3.fromRGB(140, 120, 255) })
+
+	scaledWait(0.6)
+	hum.WalkSpeed = saved.ws
+	hum.JumpPower = saved.jp
+	hum.JumpHeight = saved.jh
+	hum.AutoRotate = saved.ar
+	casting = false
+end
+
+--// CHARACTER SETUP -----------------------------------------------------------
+local function onCharacter(char)
+	local root = char:WaitForChild("HumanoidRootPart", 10)
+	if not root then return end
+	task.wait(0.1)
+	root.CFrame = CFrame.new(O + Vector3.new(0, 4, 45))
+	if highlight then highlight:Destroy() end
+	highlight = create("Highlight", {
+		Adornee = char, FillTransparency = 1, FillColor = CFG.Purple,
+		OutlineColor = Color3.fromRGB(150, 130, 255), OutlineTransparency = 0.75,
+		DepthMode = Enum.HighlightDepthMode.Occluded, Parent = char,
+	})
+	casting = false
+end
+
+if player.Character then task.spawn(onCharacter, player.Character) end
+player.CharacterAdded:Connect(onCharacter)
+
+--// INPUT ---------------------------------------------------------------------
+local autoLoop = false
+
+local function startLoop()
+	task.spawn(function()
+		while autoLoop do
+			cast()
+			task.wait(1.2)
+			if autoLoop then resetScene() end
+		end
+	end)
+end
+
+UserInputService.InputBegan:Connect(function(input, gpe)
+	if gpe then return end
+	if input.KeyCode == CFG.Key then
+		task.spawn(cast)
+	elseif input.KeyCode == CFG.LoopKey then
+		autoLoop = not autoLoop
+		if autoLoop then startLoop() end
+	elseif input.KeyCode == CFG.ResetKey then
+		resetScene()
+	end
+end)
+
+castButton.Activated:Connect(function() task.spawn(cast) end)
+
+setMood("idle", 0.1)
+</script>
+
 <script>
 /* ==================================================================
-   VFX-Bibliothek
-   Jeder Effekt ist in echten Roblox-ParticleEmitter-Werten beschrieben.
-   Daraus werden BEIDES erzeugt: der Preview und das Roblox-Script.
+   Helpers
+   ================================================================== */
+const $ = s => document.querySelector(s);
+const rnd = (a, b) => a + Math.random() * (b - a);
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const rad = d => d * Math.PI / 180;
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const vlerp = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+const mixc = (a, b, t) => a.map((x, i) => Math.round(lerp(x, b[i], t)));
+const randUnit = () => { const z = rnd(-1, 1), th = rnd(0, Math.PI * 2), r = Math.sqrt(1 - z * z); return [r * Math.cos(th), r * Math.sin(th), z]; };
+const easeOutCubic = t => 1 - (1 - t) ** 3;
+const easeInOutCubic = t => t < .5 ? 4 * t * t * t : 1 - ((-2 * t + 2) ** 3) / 2;
+const easeOutBack = t => 1 + 2.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2;
+const rngf = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const M3 = {
+  rx: a => { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, c, -s, 0, s, c]; },
+  ry: a => { const c = Math.cos(a), s = Math.sin(a); return [c, 0, s, 0, 1, 0, -s, 0, c]; },
+  rz: a => { const c = Math.cos(a), s = Math.sin(a); return [c, -s, 0, s, c, 0, 0, 0, 1]; },
+  mul: (A, B) => { const r = []; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) r.push(A[i * 3] * B[j] + A[i * 3 + 1] * B[3 + j] + A[i * 3 + 2] * B[6 + j]); return r; },
+  ap: (A, v) => [A[0] * v[0] + A[1] * v[1] + A[2] * v[2], A[3] * v[0] + A[4] * v[1] + A[5] * v[2], A[6] * v[0] + A[7] * v[1] + A[8] * v[2]],
+};
 
-   hosts:    wo die Emitter sitzen
-             { type:'part', shape:'Box'|'Sphere', size:[x,y,z], pos:[x,y,z] }
-               -> unsichtbares Part (am Spieler angeschweißt / in der Welt)
-             { type:'attachment', name:'RightGripAttachment', pos:[x,y,z] }
-               -> vorhandenes Attachment im Charakter (R6 + R15)
-             pos = Position im Preview (Füße des Spielers = y 0)
-   emitters: ParticleEmitter-Eigenschaften
+/* ==================================================================
+   VFX-Bibliothek
+   Einfache Effekte: in echten ParticleEmitter-Werten beschrieben ->
+   Preview UND Roblox-Script werden daraus erzeugt.
+   Eigene Effekte (custom): eigenes Script 1:1 + nachgebauter Preview.
    ================================================================== */
 const VFX = [];
-const add = v => VFX.push(v);
+const add_ = v => VFX.push(v);
 
-add({
+add_({
   id: 'aura', name: 'Energie-Aura', desc: 'Aufsteigende Energie um den Spieler', icon: 'aura', color: '#5ab8ff', player: true,
   hosts: {
     feet: { type: 'part', shape: 'Box', size: [3.5, 0.4, 2.5], pos: [0, 0.2, 0] },
@@ -142,8 +1479,7 @@ add({
       color: [[0, [200, 235, 255]], [1, [120, 170, 255]]], size: [[0, 0.3], [1, 0]], transp: [[0, 0], [1, 1]], light: 1 },
   ],
 });
-
-add({
+add_({
   id: 'firehands', name: 'Feuerhände', desc: 'Flammen an beiden Händen', icon: 'fire', color: '#ff7a2b', player: true,
   hosts: {
     rightHand: { type: 'attachment', name: 'RightGripAttachment', pos: [-1.5, 2, 0] },
@@ -154,8 +1490,7 @@ add({
     accel: [0, 5, 0], color: [[0, [255, 225, 110]], [1, [255, 60, 20]]], size: [[0, 0.9], [1, 0.15]], transp: [[0, 0.1], [1, 1]], light: 1,
   })),
 });
-
-add({
+add_({
   id: 'sparkles', name: 'Funkeln', desc: 'Goldene Glitzer-Sterne', icon: 'spark', color: '#ffd45c', player: true,
   hosts: { body: { type: 'part', shape: 'Box', size: [4, 5.5, 2], pos: [0, 2.8, 0] } },
   emitters: [
@@ -163,8 +1498,7 @@ add({
       color: [[0, [255, 225, 120]], [1, [255, 255, 255]]], size: [[0, 0.2], [0.5, 0.7], [1, 0]], transp: [[0, 0], [1, 0.4]], light: 1 },
   ],
 });
-
-add({
+add_({
   id: 'heal', name: 'Heilung', desc: 'Grüne Heil-Partikel steigen auf', icon: 'heal', color: '#3ecf8e', player: true,
   hosts: { feet: { type: 'part', shape: 'Box', size: [4, 0.4, 3], pos: [0, 0.2, 0] } },
   emitters: [
@@ -172,8 +1506,7 @@ add({
       color: [[0, [130, 255, 180]], [1, [40, 200, 120]]], size: [[0, 0.5], [1, 0]], transp: [[0, 0], [1, 1]], light: 0.8 },
   ],
 });
-
-add({
+add_({
   id: 'campfire', name: 'Lagerfeuer', desc: 'Flammen mit Rauch', icon: 'fire', color: '#ff5d2b', player: false,
   hosts: { base: { type: 'part', shape: 'Box', size: [1.6, 0.4, 1.6], pos: [0, 0.2, 0] } },
   emitters: [
@@ -183,8 +1516,7 @@ add({
       color: [[0, [70, 70, 75]], [1, [110, 110, 115]]], size: [[0, 1], [1, 3.5]], transp: [[0, 0.6], [1, 1]], light: 0 },
   ],
 });
-
-add({
+add_({
   id: 'explosion', name: 'Explosion', desc: 'Feuerball mit Funken & Rauch', icon: 'boom', color: '#ff8a3d', player: false, burstEvery: 2.5,
   hosts: { core: { type: 'part', shape: 'Sphere', size: [2, 2, 2], pos: [0, 2, 0] } },
   emitters: [
@@ -198,263 +1530,776 @@ add({
 });
 
 /* ==================================================================
-   Roblox-Script-Generator
+   Roblox-Script-Generator (für die einfachen Effekte)
    ================================================================== */
 const TEX = {
   sparkles: 'rbxasset://textures/particles/sparkles_main.dds',
   fire: 'rbxasset://textures/particles/fire_main.dds',
   smoke: 'rbxasset://textures/particles/smoke_main.dds',
 };
-const ROOT_Y = 3; // HumanoidRootPart-Mitte über den Füßen (R6)
-const f = n => +n.toFixed(2) + '';
-const v3 = a => `Vector3.new(${a.map(f).join(', ')})`;
-const rgb = c => `Color3.fromRGB(${c.join(', ')})`;
-
+const ROOT_Y = 3;
+const f2 = n => +n.toFixed(2) + '';
+const v3 = a => `Vector3.new(${a.map(f2).join(', ')})`;
+const rgbL = c => `Color3.fromRGB(${c.join(', ')})`;
 function colorSeq(k) {
-  if (k.length === 2 && k[0][0] === 0 && k[1][0] === 1) return `ColorSequence.new(${rgb(k[0][1])}, ${rgb(k[1][1])})`;
-  return `ColorSequence.new({\n${k.map(([t, c]) => `\t${'ColorSequenceKeypoint.new'}(${f(t)}, ${rgb(c)}),`).join('\n')}\n})`;
+  if (k.length === 2 && k[0][0] === 0 && k[1][0] === 1) return `ColorSequence.new(${rgbL(k[0][1])}, ${rgbL(k[1][1])})`;
+  return `ColorSequence.new({\n${k.map(([t, c]) => `\tColorSequenceKeypoint.new(${f2(t)}, ${rgbL(c)}),`).join('\n')}\n})`;
 }
 function numSeq(k) {
-  if (k.length === 2 && k[0][0] === 0 && k[1][0] === 1) return `NumberSequence.new(${f(k[0][1])}, ${f(k[1][1])})`;
-  return `NumberSequence.new({\n${k.map(([t, n]) => `\tNumberSequenceKeypoint.new(${f(t)}, ${f(n)}),`).join('\n')}\n})`;
+  if (k.length === 2 && k[0][0] === 0 && k[1][0] === 1) return `NumberSequence.new(${f2(k[0][1])}, ${f2(k[1][1])})`;
+  return `NumberSequence.new({\n${k.map(([t, n]) => `\tNumberSequenceKeypoint.new(${f2(t)}, ${f2(n)}),`).join('\n')}\n})`;
 }
-
 function genCode(fx) {
   const L = [`-- ${fx.name} · VFX Studio`];
-  if (fx.player) {
-    L.push('-- Script in StarterPlayer > StarterCharacterScripts', '-- Funktioniert mit R6 und R15', '',
-      'local character = script.Parent', 'local root = character:WaitForChild("HumanoidRootPart")');
-  } else {
-    L.push('-- Script in ServerScriptService', '-- ORIGIN = wo der Effekt in der Welt steht', '',
-      'local ORIGIN = Vector3.new(0, 0, 0)');
-  }
-  const needsFind = Object.values(fx.hosts).some(h => h.type === 'attachment');
-  if (needsFind) L.push('', 'local function find(name)', '\tlocal obj = character:FindFirstChild(name, true)',
-    '\twhile not obj do', '\t\ttask.wait()', '\t\tobj = character:FindFirstChild(name, true)', '\tend', '\treturn obj', 'end');
-
+  if (fx.player) L.push('-- Script in StarterPlayer > StarterCharacterScripts', '-- Funktioniert mit R6 und R15', '', 'local character = script.Parent', 'local root = character:WaitForChild("HumanoidRootPart")');
+  else L.push('-- Script in ServerScriptService', '-- ORIGIN = wo der Effekt in der Welt steht', '', 'local ORIGIN = Vector3.new(0, 0, 0)');
+  if (Object.values(fx.hosts).some(h => h.type === 'attachment'))
+    L.push('', 'local function find(name)', '\tlocal obj = character:FindFirstChild(name, true)', '\twhile not obj do', '\t\ttask.wait()', '\t\tobj = character:FindFirstChild(name, true)', '\tend', '\treturn obj', 'end');
   for (const [key, h] of Object.entries(fx.hosts)) {
     L.push('');
     if (h.type === 'attachment') { L.push(`local ${key} = find("${h.name}")`); continue; }
-    L.push(`local ${key} = Instance.new("Part")`,
-      `${key}.Name = "VFX_${key}"`,
-      `${key}.Size = ${v3(h.size)}`,
-      `${key}.Transparency = 1`,
-      `${key}.CanCollide = false`,
-      `${key}.CanQuery = false`,
-      `${key}.CanTouch = false`);
-    if (fx.player) {
-      L.push(`${key}.Massless = true`,
-        `${key}.CFrame = root.CFrame * CFrame.new(${[h.pos[0], h.pos[1] - ROOT_Y, h.pos[2]].map(f).join(', ')})`,
-        `${key}.Parent = character`,
-        `local ${key}Weld = Instance.new("WeldConstraint")`,
-        `${key}Weld.Part0 = root`, `${key}Weld.Part1 = ${key}`, `${key}Weld.Parent = ${key}`);
-    } else {
-      L.push(`${key}.Anchored = true`, `${key}.Position = ORIGIN + ${v3(h.pos)}`, `${key}.Parent = workspace`);
-    }
+    L.push(`local ${key} = Instance.new("Part")`, `${key}.Name = "VFX_${key}"`, `${key}.Size = ${v3(h.size)}`, `${key}.Transparency = 1`,
+      `${key}.CanCollide = false`, `${key}.CanQuery = false`, `${key}.CanTouch = false`);
+    if (fx.player) L.push(`${key}.Massless = true`, `${key}.CFrame = root.CFrame * CFrame.new(${[h.pos[0], h.pos[1] - ROOT_Y, h.pos[2]].map(f2).join(', ')})`,
+      `${key}.Parent = character`, `local ${key}Weld = Instance.new("WeldConstraint")`, `${key}Weld.Part0 = root`, `${key}Weld.Part1 = ${key}`, `${key}Weld.Parent = ${key}`);
+    else L.push(`${key}.Anchored = true`, `${key}.Position = ORIGIN + ${v3(h.pos)}`, `${key}.Parent = workspace`);
   }
-
   for (const e of fx.emitters) {
     const h = fx.hosts[e.host];
-    L.push('', `local ${e.v} = Instance.new("ParticleEmitter")`,
-      `${e.v}.Name = "${e.v}"`,
-      `${e.v}.Texture = "${TEX[e.tex]}"`,
-      `${e.v}.Color = ${colorSeq(e.color)}`,
-      `${e.v}.Size = ${numSeq(e.size)}`,
-      `${e.v}.Transparency = ${numSeq(e.transp)}`,
-      `${e.v}.LightEmission = ${f(e.light)}`,
-      `${e.v}.Lifetime = NumberRange.new(${e.life.map(f).join(', ')})`,
-      `${e.v}.Speed = NumberRange.new(${e.speed.map(f).join(', ')})`,
-      `${e.v}.Rate = ${e.burst ? 0 : e.rate}`);
+    L.push('', `local ${e.v} = Instance.new("ParticleEmitter")`, `${e.v}.Name = "${e.v}"`, `${e.v}.Texture = "${TEX[e.tex]}"`,
+      `${e.v}.Color = ${colorSeq(e.color)}`, `${e.v}.Size = ${numSeq(e.size)}`, `${e.v}.Transparency = ${numSeq(e.transp)}`,
+      `${e.v}.LightEmission = ${f2(e.light)}`, `${e.v}.Lifetime = NumberRange.new(${e.life.map(f2).join(', ')})`,
+      `${e.v}.Speed = NumberRange.new(${e.speed.map(f2).join(', ')})`, `${e.v}.Rate = ${e.burst ? 0 : e.rate}`);
     if (e.spread) L.push(`${e.v}.SpreadAngle = Vector2.new(${e.spread.join(', ')})`);
     if (e.accel) L.push(`${e.v}.Acceleration = ${v3(e.accel)}`);
-    if (e.drag) L.push(`${e.v}.Drag = ${f(e.drag)}`);
+    if (e.drag) L.push(`${e.v}.Drag = ${f2(e.drag)}`);
     if (h.type === 'part') {
-      L.push(`${e.v}.Shape = Enum.ParticleEmitterShape.${h.shape}`,
-        `${e.v}.ShapeStyle = Enum.ParticleEmitterShapeStyle.${h.shape === 'Sphere' ? 'Surface' : 'Volume'}`);
-      if (h.shape === 'Sphere') L.push(`${e.v}.ShapeInOut = Enum.ParticleEmitterShapeInOut.Outward`);
-      else L.push(`${e.v}.EmissionDirection = Enum.NormalId.Top`);
+      L.push(`${e.v}.Shape = Enum.ParticleEmitterShape.${h.shape}`, `${e.v}.ShapeStyle = Enum.ParticleEmitterShapeStyle.${h.shape === 'Sphere' ? 'Surface' : 'Volume'}`);
+      L.push(h.shape === 'Sphere' ? `${e.v}.ShapeInOut = Enum.ParticleEmitterShapeInOut.Outward` : `${e.v}.EmissionDirection = Enum.NormalId.Top`);
     }
     L.push(`${e.v}.Parent = ${e.host}`);
   }
-
   const bursts = fx.emitters.filter(e => e.burst);
-  if (bursts.length) {
-    L.push('', 'while true do', ...bursts.map(e => `\t${e.v}:Emit(${e.burst})`), `\ttask.wait(${fx.burstEvery})`, 'end');
-  }
+  if (bursts.length) L.push('', 'while true do', ...bursts.map(e => `\t${e.v}:Emit(${e.burst})`), `\ttask.wait(${fx.burstEvery})`, 'end');
   return L.join('\n') + '\n';
 }
 
 /* ==================================================================
-   Preview-Engine: simuliert ParticleEmitter wie Roblox
+   Renderer (isometrisch, Canvas 2D)
    ================================================================== */
-const $ = s => document.querySelector(s);
-const rnd = (a, b) => a + Math.random() * (b - a);
-const lerp = (a, b, t) => a + (b - a) * t;
 const cv = $('#cv'), ctx = cv.getContext('2d');
-const E = { W: 0, H: 0, zoom: 20, yaw: -0.5, userYaw: null, parts: [], drop: 1, showChar: false };
-
+const E = {
+  W: 0, H: 0, base: 20, zoom: 20, yaw: -0.5, userYaw: null, timeScale: 1, sx: 0, sy: 0,
+  cam: { t: [0, 2.6, 0], z: 1, mul: 1 },
+  parts: [],
+  char: { show: false, drop: 1, pos: [0, 0, 0], face: 0, pose: { r: [0, 0], l: [0, 0] } },
+  ov: { dark: 0, vig: 0, flash: 0, ca: 0, speed: 0 },
+};
 function rot(x, z) { const c = Math.cos(E.yaw), s = Math.sin(E.yaw); return [x * c - z * s, x * s + z * c]; }
-function P([x, y, z]) { const [rx, rz] = rot(x, z); return [E.W / 2 + (rx - rz) * .866 * E.zoom, E.H * .64 + ((rx + rz) * .5 - y) * E.zoom]; }
+function P(p) {
+  const t = E.cam.t, [rx, rz] = rot(p[0] - t[0], p[2] - t[2]);
+  return [E.W / 2 + (rx - rz) * .866 * E.zoom + E.sx, E.H * .6 + ((rx + rz) * .5 - (p[1] - t[1])) * E.zoom + E.sy];
+}
 const facing = n => { const [rx, rz] = rot(n[0], n[2]); return rx + n[1] + rz > 1e-6; };
-const depth = ([x, y, z]) => { const [rx, rz] = rot(x, z); return rx + rz + y; };
+const depth = p => { const [rx, rz] = rot(p[0], p[2]); return rx + rz + p[1]; };
 
 function resize() {
   const r = cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2);
   E.W = r.width; E.H = r.height; cv.width = E.W * d; cv.height = E.H * d;
   ctx.setTransform(d, 0, 0, d, 0, 0);
-  E.zoom = Math.min(E.W, E.H) / 15;
+  E.base = Math.min(E.W, E.H) / 15;
 }
 new ResizeObserver(resize).observe(cv);
 
+const LIGHT = (() => { const v = [.35, 1, .6], l = Math.hypot(...v); return v.map(x => x / l); })();
+const shade = (col, n) => { const k = .5 + .5 * Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]); return col.map(c => Math.round(Math.min(255, c * k))); };
+function poly(pts, fill, stroke) {
+  ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.closePath();
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+}
+
+/* Box -> sortierbare Flächen */
+const FACES = [
+  { n: [1, 0, 0], i: [1, 3, 7, 5] }, { n: [-1, 0, 0], i: [0, 2, 6, 4] },
+  { n: [0, 1, 0], i: [2, 3, 7, 6] }, { n: [0, -1, 0], i: [0, 1, 5, 4] },
+  { n: [0, 0, 1], i: [4, 5, 7, 6] }, { n: [0, 0, -1], i: [0, 1, 3, 2] },
+];
+const IDENT = { p: v => v, n: n => n };
+function pushBox(items, c, s, col, xf = IDENT, o = {}) {
+  const h = s.map(v => v / 2), W = [];
+  for (let i = 0; i < 8; i++) W.push(xf.p([c[0] + (i & 1 ? h[0] : -h[0]), c[1] + (i & 2 ? h[1] : -h[1]), c[2] + (i & 4 ? h[2] : -h[2])]));
+  for (const F of FACES) {
+    const n = xf.n(F.n);
+    if (!facing(n)) continue;
+    const pts = F.i.map(i => W[i]);
+    const m = pts.reduce((a, q) => add(a, mul(q, .25)), [0, 0, 0]);
+    const fill = o.neon ? col : shade(col, n);
+    items.push({ d: depth(m) + (o.bias || 0), f: () => {
+      ctx.globalAlpha = o.alpha ?? 1;
+      poly(pts.map(P), `rgb(${fill})`, o.neon ? null : 'rgba(0,0,0,.22)');
+      ctx.globalAlpha = 1;
+    } });
+  }
+}
+/* Zylinder (Kopf, Säulen) */
+function drawCyl(c, yb, yt, r, col, round = 0) {
+  const [bx, by] = P([c[0], yb, c[2]]), [tx, ty] = P([c[0], yt, c[2]]);
+  const a = 1.2247 * r * E.zoom, b = .7071 * r * E.zoom, rr = b * round;
+  const g = ctx.createLinearGradient(bx - a, 0, bx + a, 0);
+  g.addColorStop(0, `rgb(${shade(col, [-.7, 0, .7])})`); g.addColorStop(.45, `rgb(${col})`); g.addColorStop(1, `rgb(${shade(col, [.7, 0, -.7])})`);
+  ctx.beginPath(); ctx.moveTo(bx - a, by - rr);
+  ctx.ellipse(bx, by - rr, a, b + rr * .6, 0, Math.PI, 0, true);
+  ctx.lineTo(tx + a, ty + rr);
+  ctx.ellipse(tx, ty + rr, a, b, 0, 0, Math.PI, true);
+  ctx.closePath(); ctx.fillStyle = g; ctx.fill();
+  ctx.beginPath(); ctx.ellipse(tx, ty + rr, a, b, 0, 0, 7); ctx.fillStyle = `rgb(${shade(col, [0, 1, 0])})`; ctx.fill();
+}
+function floorEllipse(c, R, stops, comp = 'lighter') {
+  const [x, y] = P([c[0], 0.02, c[2]]), a = 1.2247 * R * E.zoom;
+  ctx.save(); ctx.globalCompositeOperation = comp; ctx.translate(x, y); ctx.scale(1, .577);
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, a);
+  stops.forEach(([t, c2]) => g.addColorStop(t, c2));
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, a, 0, 7); ctx.fill(); ctx.restore();
+}
+
+/* ---------- Spielfigur (R6-Maße, Pose-fähig) ---------- */
+const SKIN = [245, 205, 48], SHIRT = [13, 105, 172], PANTS = [75, 151, 75];
+const RIG = [
+  { c: [-0.5, 1, 0], s: [1, 2, 1], col: PANTS }, { c: [0.5, 1, 0], s: [1, 2, 1], col: PANTS },
+  { c: [0, 3, 0], s: [2, 2, 1], col: SHIRT },
+  { c: [-1.5, 3, 0], s: [1, 2, 1], col: SKIN, arm: 'r' }, { c: [1.5, 3, 0], s: [1, 2, 1], col: SKIN, arm: 'l' },
+];
+function charXf(arm) {
+  const ch = E.char, t = clamp(ch.drop), yOff = 9 * (1 - t) * (1 - t);
+  const Ry = M3.ry(ch.face), base = add(ch.pos, [0, yOff, 0]);
+  if (!arm) return { p: v => add(base, M3.ap(Ry, v)), n: n => M3.ap(Ry, n) };
+  const side = arm === 'l' ? 1 : -1, [pitch, roll] = ch.pose[arm];
+  const R = M3.mul(M3.rx(-rad(pitch)), M3.rz(rad(roll) * side)), pv = [1.5 * side, 3.6, 0];
+  return { p: v => add(base, M3.ap(Ry, add(pv, M3.ap(R, sub(v, pv))))), n: n => M3.ap(Ry, M3.ap(R, n)) };
+}
+function handPos(arm) { return charXf(arm).p([arm === 'l' ? 1.5 : -1.5, 2, 0]); }
+function charItems(items, floorFx) {
+  const ch = E.char;
+  floorFx.push(() => floorEllipse(ch.pos, 2, [[0, 'rgba(0,0,0,.45)'], [.7, 'rgba(0,0,0,.25)'], [1, 'rgba(0,0,0,0)']], 'source-over'));
+  RIG.forEach(b => pushBox(items, b.c, b.s, b.col, charXf(b.arm)));
+  const xf = charXf(), hc = xf.p([0, 4.55, 0]);
+  items.push({ d: depth(hc) + .4, f: () => drawHead(xf) });
+}
+function drawHead(xf) {
+  const r = .625, c = xf.p([0, 0, 0]), yb = c[1] + 3.95, yt = c[1] + 5.15;
+  drawCyl(c, yb, yt, r, SKIN, .55);
+  const surf = (th, y) => xf.p([Math.sin(th) * (r + .01), y, Math.cos(th) * (r + .01)]);
+  const nrm = th => xf.n([Math.sin(th), 0, Math.cos(th)]);
+  ctx.fillStyle = ctx.strokeStyle = '#1a1a1a';
+  for (const th of [-.32, .32]) {
+    const n = nrm(th); if (!facing(n)) continue;
+    const [rx, rz] = rot(n[0], n[2]), k = clamp((rx + rz) / 1.41, .15, 1);
+    const [ex, ey] = P(surf(th, 4.72));
+    ctx.beginPath(); ctx.ellipse(ex, ey, Math.max(.8, E.zoom * .055 * k), E.zoom * .1, 0, 0, 7); ctx.fill();
+  }
+  ctx.lineWidth = Math.max(1.2, E.zoom * .06); ctx.lineCap = 'round'; ctx.beginPath();
+  let st = false;
+  for (let i = 0; i <= 10; i++) {
+    const th = -.42 + i * .084; if (!facing(nrm(th))) continue;
+    const [sx, sy] = P(surf(th, 4.36 + th * th * 1.1));
+    st ? ctx.lineTo(sx, sy) : (ctx.moveTo(sx, sy), st = true);
+  }
+  ctx.stroke();
+}
+
+/* ---------- Partikel ---------- */
 const seq = (k, t) => {
+  if (typeof k === 'number') return k;
   for (let i = 1; i < k.length; i++) if (t <= k[i][0]) {
     const [t0, a] = k[i - 1], [t1, b] = k[i], u = (t - t0) / ((t1 - t0) || 1);
     return Array.isArray(a) ? a.map((x, j) => lerp(x, b[j], u)) : lerp(a, b, u);
   }
   return k[k.length - 1][1];
 };
-
-function spawnParticle(fx, e) {
-  const h = fx.hosts[e.host];
-  let p = [...h.pos], dir;
-  if (h.type === 'part' && h.shape === 'Sphere') {
-    const u = rnd(-1, 1), a = rnd(0, 7), r = Math.sqrt(1 - u * u);
-    dir = [r * Math.cos(a), u, r * Math.sin(a)];
-    p = p.map((c, i) => c + dir[i] * h.size[0] / 2);
-  } else {
-    if (h.type === 'part') p = p.map((c, i) => c + rnd(-.5, .5) * h.size[i]);
-    const [sx, sz] = (e.spread || [0, 0]).map(d => rnd(-d, d) * Math.PI / 180);
-    dir = [-Math.cos(sx) * Math.sin(sz), Math.cos(sx) * Math.cos(sz), Math.sin(sx)];
-  }
-  const sp = rnd(...e.speed);
-  E.parts.push({ e, p, v: dir.map(d => d * sp), age: 0, life: rnd(...e.life) });
+function spreadDir(spread) {
+  const [sx, sz] = (spread || [0, 0]).map(d => rad(rnd(-d, d)));
+  return [-Math.cos(sx) * Math.sin(sz), Math.cos(sx) * Math.cos(sz), Math.sin(sx)];
 }
-
-const timers = {};
-function simulate(fx, dt) {
-  for (const e of fx.emitters) {
-    if (e.burst) continue;
-    timers[e.v] = (timers[e.v] || 0) + e.rate * dt;
-    while (timers[e.v] >= 1) { timers[e.v]--; spawnParticle(fx, e); }
-  }
-  if (fx.burstEvery) {
-    timers._b = (timers._b ?? fx.burstEvery - .3) + dt;
-    if (timers._b >= fx.burstEvery) { timers._b = 0; fx.emitters.filter(e => e.burst).forEach(e => { for (let i = 0; i < e.burst; i++) spawnParticle(fx, e); }); }
-  }
+function spawn(s, p, dir, speed) {
+  if (E.parts.length > 2600) return;
+  const sp = speed ?? (Array.isArray(s.speed) ? rnd(...s.speed) : (s.speed || 0));
+  E.parts.push({ s, p: [...p], v: mul(dir, sp), age: 0, life: rnd(...s.life) });
+}
+function emitAt(s, p, n) { for (let i = 0; i < n; i++) spawn(s, p, s.sphere ? randUnit() : spreadDir(s.spread)); }
+function stepParticles(dt) {
   E.parts = E.parts.filter(q => (q.age += dt) < q.life);
   for (const q of E.parts) {
-    const a = q.e.accel || [0, 0, 0], k = q.e.drag ? Math.pow(2, -q.e.drag * dt) : 1;
-    q.v = q.v.map((v, i) => (v + a[i] * dt) * k);
-    q.p = q.p.map((p, i) => p + q.v[i] * dt);
+    const a = q.s.accel || [0, 0, 0], k = q.s.drag ? Math.pow(2, -q.s.drag * dt) : 1;
+    q.v = [(q.v[0] + a[0] * dt) * k, (q.v[1] + a[1] * dt) * k, (q.v[2] + a[2] * dt) * k];
+    q.p = add(q.p, mul(q.v, dt));
   }
 }
-
-/* --- Zeichnen --- */
-function poly(pts, fill, stroke) {
-  ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.closePath();
-  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
-  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+function drawParticle(q) {
+  const t = q.age / q.life, s = q.s;
+  const col = seq(s.color, t).map(Math.round), size = seq(s.size, t), A = 1 - seq(s.transp, t);
+  if (A <= .003 || size <= 0) return;
+  const [x, y] = P(q.p), r = Math.max(.8, size / 2 * E.zoom);
+  ctx.globalCompositeOperation = (s.light ?? 1) >= .5 ? 'lighter' : 'source-over';
+  if (s.streak) {
+    const [x2, y2] = P(sub(q.p, mul(q.v, .035 * (s.squash || 2))));
+    ctx.strokeStyle = `rgba(${col},${A})`; ctx.lineWidth = Math.max(1, size * E.zoom); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x2, y2); ctx.lineTo(x, y); ctx.stroke();
+  } else if (s.tex === 'shock') {
+    ctx.save(); ctx.translate(x, y); ctx.scale(1, .577);
+    const R = 1.2247 * size / 2 * E.zoom, g = ctx.createRadialGradient(0, 0, 0, 0, 0, R);
+    g.addColorStop(0, `rgba(${col},0)`); g.addColorStop(.7, `rgba(${col},${A * .2})`); g.addColorStop(.93, `rgba(${col},${A})`); g.addColorStop(1, `rgba(${col},0)`);
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, R, 0, 7); ctx.fill(); ctx.restore();
+  } else {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    if (s.tex === 'implode') { g.addColorStop(0, `rgba(${col},0)`); g.addColorStop(.55, `rgba(${col},${A * .25})`); g.addColorStop(.82, `rgba(${col},${A})`); g.addColorStop(1, `rgba(${col},0)`); }
+    else if (s.tex === 'core') { g.addColorStop(0, `rgba(255,255,255,${A})`); g.addColorStop(.25, `rgba(${col},${A})`); g.addColorStop(1, `rgba(${col},0)`); }
+    else if (s.tex === 'smoke') { g.addColorStop(0, `rgba(${col},${A})`); g.addColorStop(.4, `rgba(${col},${A * .7})`); g.addColorStop(1, `rgba(${col},0)`); }
+    else { g.addColorStop(0, `rgba(${col},${A})`); g.addColorStop(.15, `rgba(${col},${A * .85})`); g.addColorStop(1, `rgba(${col},0)`); }
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+    if ((s.tex === 'sparkles' || s.tex === 'spark') && r > 3) {
+      ctx.strokeStyle = `rgba(${col},${A * .9})`; ctx.lineWidth = Math.max(1, r * .12);
+      ctx.beginPath(); ctx.moveTo(x - r, y); ctx.lineTo(x + r, y); ctx.moveTo(x, y - r); ctx.lineTo(x, y + r); ctx.stroke();
+    }
+  }
+  ctx.globalCompositeOperation = 'source-over';
 }
-function floor() {
+
+/* ---------- Standard-Boden + Overlay ---------- */
+function defaultFloor() {
   const S = 10;
   poly([[-S, 0, -S], [S, 0, -S], [S, 0, S], [-S, 0, S]].map(P), '#1c212b');
   ctx.strokeStyle = 'rgba(255,255,255,.045)'; ctx.lineWidth = 1; ctx.beginPath();
   for (let i = -S; i <= S; i += 2) { ctx.moveTo(...P([i, 0, -S])); ctx.lineTo(...P([i, 0, S])); ctx.moveTo(...P([-S, 0, i])); ctx.lineTo(...P([S, 0, i])); }
   ctx.stroke();
 }
-
-/* Spielfigur – R6-Maße: Beine/Arme 1×2×1, Torso 2×2×1, Kopf-Zylinder Ø1.25 */
-const SKIN = [245, 205, 48], SHIRT = [13, 105, 172], PANTS = [75, 151, 75];
-const RIG = [
-  { c: [-0.5, 1, 0], s: [1, 2, 1], col: PANTS }, { c: [0.5, 1, 0], s: [1, 2, 1], col: PANTS },
-  { c: [0, 3, 0], s: [2, 2, 1], col: SHIRT },
-  { c: [-1.5, 3, 0], s: [1, 2, 1], col: SKIN }, { c: [1.5, 3, 0], s: [1, 2, 1], col: SKIN },
-];
-const LIGHT = (() => { const v = [.35, 1, .6], l = Math.hypot(...v); return v.map(x => x / l); })();
-const shade = (col, n) => { const k = .5 + .5 * Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]); return col.map(c => Math.round(Math.min(255, c * k))); };
-
-function boxFaces({ c, s, col }, yOff) {
-  const [x, y, z] = [c[0], c[1] + yOff, c[2]], [hx, hy, hz] = s.map(v => v / 2);
-  const v = (a, b, d) => [x + a * hx, y + b * hy, z + d * hz];
-  return [
-    { n: [0, 1, 0], p: [v(-1, 1, -1), v(1, 1, -1), v(1, 1, 1), v(-1, 1, 1)] },
-    { n: [1, 0, 0], p: [v(1, -1, -1), v(1, 1, -1), v(1, 1, 1), v(1, -1, 1)] },
-    { n: [-1, 0, 0], p: [v(-1, -1, -1), v(-1, -1, 1), v(-1, 1, 1), v(-1, 1, -1)] },
-    { n: [0, 0, 1], p: [v(-1, -1, 1), v(1, -1, 1), v(1, 1, 1), v(-1, 1, 1)] },
-    { n: [0, 0, -1], p: [v(-1, -1, -1), v(-1, 1, -1), v(1, 1, -1), v(1, -1, -1)] },
-  ].filter(f => facing(f.n)).map(f => {
-    const m = f.p.reduce((a, q) => a.map((s, i) => s + q[i] / 4), [0, 0, 0]);
-    return { p: f.p, d: depth(m), col: shade(col, f.n) };
-  });
-}
-
-function drawHead(yOff) {
-  const r = 0.625, yb = 3.95 + yOff, yt = 5.15 + yOff;
-  const [bx, by] = P([0, yb, 0]), [tx, ty] = P([0, yt, 0]);
-  const a = 1.2247 * r * E.zoom, b = 0.7071 * r * E.zoom, round = b * .55;
-  const g = ctx.createLinearGradient(bx - a, 0, bx + a, 0);
-  g.addColorStop(0, `rgb(${shade(SKIN, [-.7, 0, .7])})`); g.addColorStop(.45, `rgb(${SKIN})`); g.addColorStop(1, `rgb(${shade(SKIN, [.7, 0, -.7])})`);
-  ctx.beginPath();
-  ctx.moveTo(bx - a, by - round);
-  ctx.ellipse(bx, by - round, a, b + round * .6, 0, Math.PI, 0, true);
-  ctx.lineTo(tx + a, ty + round);
-  ctx.ellipse(tx, ty + round, a, b, 0, 0, Math.PI, true);
-  ctx.closePath(); ctx.fillStyle = g; ctx.fill();
-  ctx.beginPath(); ctx.ellipse(tx, ty + round, a, b, 0, 0, 7);
-  ctx.fillStyle = `rgb(${shade(SKIN, [0, 1, 0])})`; ctx.fill();
-  // Gesicht auf der Zylinder-Oberfläche
-  const surf = (th, y) => P([Math.sin(th) * (r + .01), y + yOff, Math.cos(th) * (r + .01)]);
-  ctx.fillStyle = ctx.strokeStyle = '#1a1a1a';
-  for (const th of [-.32, .32]) {
-    if (!facing([Math.sin(th), 0, Math.cos(th)])) continue;
-    const [ex, ey] = surf(th, 4.72), w = E.zoom * .055 * Math.max(.2, Math.cos(th + E.yaw + Math.PI / 4));
-    ctx.beginPath(); ctx.ellipse(ex, ey, Math.max(.8, w), E.zoom * .1, 0, 0, 7); ctx.fill();
+function drawOverlay() {
+  const o = E.ov, W = E.W, H = E.H;
+  if (o.dark > .003) { ctx.fillStyle = `rgba(8,4,20,${o.dark})`; ctx.fillRect(0, 0, W, H); }
+  if (o.vig > .003) {
+    const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * .3, W / 2, H / 2, Math.max(W, H) * .75);
+    g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${.75 * o.vig})`);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
   }
-  ctx.lineWidth = Math.max(1.2, E.zoom * .06); ctx.lineCap = 'round'; ctx.beginPath();
-  let started = false;
-  for (let i = 0; i <= 10; i++) {
-    const th = -.42 + i * .084;
-    if (!facing([Math.sin(th), 0, Math.cos(th)])) continue;
-    const [sx, sy] = surf(th, 4.36 + th * th * 1.1);
-    started ? ctx.lineTo(sx, sy) : (ctx.moveTo(sx, sy), started = true);
+  if (o.speed > .02) {
+    ctx.strokeStyle = 'rgb(235,220,255)';
+    for (let i = 0; i < 34; i++) {
+      if (Math.random() > .55) continue;
+      const ang = rnd(0, 7), rr = rnd(.3, .65) * Math.max(W, H), len = rnd(.08, .32) * H * o.speed;
+      const cx = W / 2 + Math.cos(ang) * rr, cy = H / 2 + Math.sin(ang) * rr;
+      ctx.globalAlpha = rnd(.2, .55) * o.speed; ctx.lineWidth = rnd(1, 2.5);
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(ang) * len, cy + Math.sin(ang) * len); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
   }
-  ctx.stroke();
-}
-
-function drawCharacter() {
-  const t = Math.min(1, E.drop), yOff = 9 * (1 - t) * (1 - t);
-  ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath();
-  for (let i = 0; i <= 32; i++) { const a = i / 32 * 7; const p = P([Math.cos(a) * 1.8, .01, Math.sin(a) * 1.1]); i ? ctx.lineTo(...p) : ctx.moveTo(...p); }
-  ctx.fill();
-  RIG.flatMap(b => boxFaces(b, yOff)).sort((a, b) => a.d - b.d).forEach(f => poly(f.p.map(P), `rgb(${f.col})`, 'rgba(0,0,0,.22)'));
-  drawHead(yOff);
-}
-
-function drawParticle(q) {
-  const t = q.age / q.life, e = q.e;
-  const col = seq(e.color, t).map(Math.round), size = seq(e.size, t), alpha = 1 - seq(e.transp, t);
-  if (alpha <= 0 || size <= 0) return;
-  const [x, y] = P(q.p), r = size / 2 * E.zoom;
-  ctx.globalCompositeOperation = e.light >= .5 ? 'lighter' : 'source-over';
-  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-  const inner = e.tex === 'smoke' ? .35 : .15;
-  g.addColorStop(0, `rgba(${col},${alpha})`); g.addColorStop(inner, `rgba(${col},${alpha * .85})`); g.addColorStop(1, `rgba(${col},0)`);
-  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
-  if (e.tex === 'sparkles') {
-    ctx.strokeStyle = `rgba(${col},${alpha * .9})`; ctx.lineWidth = Math.max(1, r * .12);
-    ctx.beginPath(); ctx.moveTo(x - r, y); ctx.lineTo(x + r, y); ctx.moveTo(x, y - r); ctx.lineTo(x, y + r); ctx.stroke();
+  if (o.ca > .01) {
+    const w = W * .22, off = 10 * o.ca;
+    let g = ctx.createLinearGradient(-off, 0, w - off, 0);
+    g.addColorStop(0, `rgba(255,30,60,${.55 * o.ca})`); g.addColorStop(1, 'rgba(255,30,60,0)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, w, H);
+    g = ctx.createLinearGradient(W + off, 0, W - w + off, 0);
+    g.addColorStop(0, `rgba(40,200,255,${.55 * o.ca})`); g.addColorStop(1, 'rgba(40,200,255,0)');
+    ctx.fillStyle = g; ctx.fillRect(W - w, 0, w, H);
   }
-  ctx.globalCompositeOperation = 'source-over';
+  if (o.flash > .003) { ctx.fillStyle = `rgba(245,235,255,${o.flash})`; ctx.fillRect(0, 0, W, H); }
 }
 
+/* ==================================================================
+   PURPLE FUSION – Preview-Nachbau deines Scripts
+   Gleicher Ablauf & Timing: Charge -> Merge -> Impact (Hitstop)
+   -> Grow -> Launch (Säulen-Erosion, Trench) -> Dissolve
+   ================================================================== */
+const PurpleFusion = (() => {
+  const RANGE = 42, RMAX = 4.5, PILLAR_R = 2.2;
+  const C = {
+    blue: [70, 150, 255], blueCore: [205, 235, 255], red: [255, 45, 60], redCore: [255, 215, 205],
+    purple: [160, 70, 255], purpleCore: [245, 228, 255], purpleDark: [45, 15, 80],
+  };
+  const FWD = [0, 0, -1], RIGHT = [1, 0, 0], UP = [0, 1, 0];
+  const VIEW_YAW = Math.PI / 4 + 0.3;
+
+  /* Szene: Kachelboden, Säulen, Ruinenmauer */
+  const tiles = [], pillars = [], walls = [];
+  (() => {
+    const r = rngf(42);
+    for (let x = -20; x < 20; x += 4) for (let z = -66; z < 16; z += 4) tiles.push({ x, z, col: mixc([26, 24, 32], [44, 41, 52], r()) });
+    const r2 = rngf(7);
+    const mk = (pos, h) => pillars.push({ pos, h, stone: mixc([78, 74, 90], [56, 54, 66], r2()), crystal: r2() < .55, alive: true });
+    [8, -4, -14, -24, -35, -47].forEach(z => {
+      [-13, -5.5].forEach(x => mk([x + (r2() * 2 - 1), 0, z + (r2() * 3 - 1.5)], 10 + r2() * 6));
+      // Seite zur Kamera: nur niedrige Ruinen, damit nichts die Figur verdeckt
+      if (z < -8) mk([5.5 + (r2() * 2 - 1), 0, z + (r2() * 3 - 1.5)], 2 + r2() * 2);
+      mk([12 + r2() * 2, 0, z + (r2() * 3 - 1.5)], 2 + r2() * 2.5);
+    });
+    [-10, -30].forEach(z => mk([r2() * 2 - 1, 0, z], 11 + r2() * 4));
+    for (let x = -18; x <= 18; x += 6) walls.push({ c: [x, 0, -66], h: 4 + r2() * 12, col: mixc([38, 36, 46], [58, 55, 68], r2()) });
+  })();
+
+  /* Partikel-Specs (aus deinem Script, auf Preview-Maßstab skaliert) */
+  const FX = {
+    streaks: { streak: true, squash: 2.5, life: [.35, .8], speed: [12, 29], sphere: true, drag: 3.2, accel: [0, -27, 0], size: [[0, .18], [1, 0]],
+      color: [[0, [255, 255, 255]], [.3, C.purpleCore], [1, C.purple]], transp: [[0, 0], [.8, .2], [1, 1]], light: 1 },
+    embers: { tex: 'spark', life: [.8, 1.8], speed: [2, 7], sphere: true, drag: 1.6, accel: [0, 2.5, 0], size: [[0, .14], [1, 0]],
+      color: [[0, C.purpleCore], [.5, C.purple], [1, [255, 80, 160]]], transp: [[0, 0], [.7, .3], [1, 1]], light: 1 },
+    smoke: { tex: 'smoke', life: [1.2, 2.2], speed: [1.5, 5], sphere: true, drag: 2, accel: [0, 1.5, 0], size: [[0, 1], [1, 3.8]],
+      transp: [[0, 1], [.08, .55], [.5, .72], [1, 1]], color: [[0, [60, 30, 95]], [1, [16, 12, 24]]], light: .15 },
+    flare: { tex: 'core', life: [.18, .26], speed: 0, sphere: true, size: [[0, 6], [1, 15]], transp: [[0, 0], [1, 1]], color: [[0, C.purpleCore], [1, C.purple]], light: 1 },
+    implode: { tex: 'implode', life: [.5, .6], speed: 0, sphere: true, size: [[0, 16], [1, 2]], transp: [[0, 1], [.3, .15], [1, 1]], color: [[0, C.purple], [1, C.purpleCore]], light: 1 },
+    shockBig: { tex: 'shock', flat: true, life: [.7, .7], speed: 0, size: [[0, 2], [1, 30]], transp: [[0, .05], [.6, .6], [1, 1]], color: [[0, C.purpleCore], [1, C.purple]], light: 1 },
+    dust: { tex: 'smoke', life: [.8, 1.6], speed: [3, 8], spread: [80, 80], drag: 3, accel: [0, -1, 0], size: [[0, 1.2], [1, 4.5]],
+      transp: [[0, 1], [.1, .55], [1, 1]], color: [[0, [70, 62, 85]], [1, [35, 32, 42]]], light: 0 },
+    ambDust: { tex: 'spark', life: [8, 12], speed: [.1, .5], sphere: true, size: [[0, .07], [1, .1]], transp: [[0, 1], [.2, .45], [.8, .55], [1, 1]],
+      color: [[0, [200, 190, 255]], [1, [150, 140, 200]]], light: .4 },
+    fog: { tex: 'smoke', life: [10, 14], speed: [.2, .7], spread: [180, 10], size: [[0, 10], [1, 18]], transp: [[0, 1], [.25, .88], [.75, .9], [1, 1]],
+      color: [[0, [60, 50, 85]], [1, [30, 26, 45]]], light: 0 },
+  };
+
+  /* Orbs */
+  function makeOrb(def) {
+    const r = rngf(def.seed), orbiters = [];
+    for (let i = 0; i < def.orbiters; i++) {
+      let ax = [r() * 2 - 1, r() * 2 - 1, r() * 2 - 1]; const l = Math.hypot(...ax) || 1; ax = mul(ax, 1 / l);
+      const ref = Math.abs(ax[1]) < .95 ? [0, 1, 0] : [1, 0, 0];
+      const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      const nz = v => mul(v, 1 / Math.hypot(...v));
+      const u = nz(cr(ax, ref)), v = nz(cr(ax, u));
+      orbiters.push({ u, v, theta: r() * 7, speed: (6 + r() * 4) * (r() < .5 ? -1 : 1), dist: 1.2 + r() * .35, col: def.orbColors[i % def.orbColors.length], hist: [] });
+    }
+    const o = { ...def, base: def.radius, pos: [0, -60, 0], alpha: 0, dissolve: 0, t: r() * 10, acc: {}, orbiters };
+    const sz = rr => ({
+      flow: { streak: true, squash: 2, life: [.32, .48], size: [[0, .06 * rr], [.35, .2 * rr], [1, 0]], drag: def.inward ? 0 : 5,
+        color: [[0, def.core], [.5, def.main], [1, def.main]], transp: [[0, .2], [.7, .3], [1, 1]], light: 1 },
+      wisp: { tex: 'smoke', life: [.45, .85], speed: [.4 * rr, 1.4 * rr], sphere: true, size: [[0, .7 * rr], [1, 2.1 * rr]],
+        color: [[0, def.core], [.35, def.main], [1, mixc(def.main, [0, 0, 0], .6)]], transp: [[0, 1], [.12, .35], [.55, .55], [.85, .85], [1, 1]], light: 1,
+        accel: [rnd(-3, 3) * rr, 2.4 * rr, rnd(-3, 3) * rr] },
+      flare: { tex: 'core', life: [.15, .25], speed: 0, sphere: true, size: [[0, 2.6 * rr], [1, 3.4 * rr]], color: [[0, def.core], [1, def.main]], transp: [[0, .35], [1, 1]], light: 1 },
+      sparks: { streak: true, squash: 2.2, life: [.3, .65], speed: [(10 + 6 * rr) * .55, (22 + 12 * rr) * .55], sphere: true, drag: 2.5, accel: [0, -20, 0],
+        size: [[0, .08 + .06 * rr], [1, 0]], color: [[0, def.core], [1, def.main]], transp: [[0, 0], [1, 1]], light: 1 },
+    });
+    o.specs = sz(o.radius); o.specR = o.radius;
+    o.burst = n => emitAt(o.specs.sparks, o.pos, n);
+    return o;
+  }
+  const blue = makeOrb({ radius: .55, main: C.blue, core: C.blueCore, accentA: [40, 90, 255], inward: true, flowRate: 80, orbiters: 3, orbColors: [C.blueCore, C.blue], lb: 5, seed: 11 });
+  const red = makeOrb({ radius: .55, main: C.red, core: C.redCore, accentA: [255, 100, 40], inward: false, flowRate: 70, orbiters: 3, orbColors: [C.redCore, C.red], lb: 5, seed: 23 });
+  const purple = makeOrb({ radius: 1, main: C.purple, core: C.purpleCore, accentA: [90, 110, 255], accentB: [255, 60, 120], inward: true, flowRate: 110, orbiters: 6, orbColors: [C.blue, C.red, C.purpleCore], lb: 9, seed: 37 });
+  const orbs = [blue, red, purple];
+
+  function orbUpdate(o, dt) {
+    if (o.alpha <= .001) { o.orbiters.forEach(b => (b.hist = [])); return; }
+    o.t += dt;
+    if (Math.abs(o.radius - o.specR) / o.specR > .06) { o.specs = makeSpecs(o); o.specR = o.radius; }
+    const r = o.radius, on = o.alpha > .35;
+    const rate = (k, n, fn) => { o.acc[k] = (o.acc[k] || 0) + n * dt; while (o.acc[k] >= 1) { o.acc[k]--; fn(); } };
+    if (on && o.dissolve < .2) rate('flow', o.flowRate, () => {
+      const u = randUnit();
+      if (o.inward) spawn(o.specs.flow, add(o.pos, mul(u, r * 2.25)), mul(u, -1), rnd(6 * r, 8 * r));
+      else spawn(o.specs.flow, add(o.pos, mul(u, r * .3)), u, rnd(7 * r, 12 * r));
+    });
+    if (on) rate('wisp', 42, () => emitAt(o.specs.wisp, o.pos, 1));
+    if (on && o.dissolve < .5) rate('flare', 18, () => emitAt(o.specs.flare, o.pos, 1));
+    for (const b of o.orbiters) {
+      b.theta += dt * b.speed;
+      const R = r * b.dist * (1 + .6 * o.dissolve);
+      b.p = add(o.pos, add(mul(b.u, Math.cos(b.theta) * R), mul(b.v, Math.sin(b.theta) * R)));
+      if (on) { b.hist.push({ p: b.p, t: o.t }); while (b.hist.length && o.t - b.hist[0].t > .22) b.hist.shift(); } else b.hist = [];
+    }
+  }
+  function makeSpecs(o) {
+    const rr = o.radius;
+    return {
+      flow: { ...o.specs.flow, size: [[0, .06 * rr], [.35, .2 * rr], [1, 0]] },
+      wisp: { ...o.specs.wisp, speed: [.4 * rr, 1.4 * rr], size: [[0, .7 * rr], [1, 2.1 * rr]], accel: [rnd(-3, 3) * rr, 2.4 * rr, rnd(-3, 3) * rr] },
+      flare: { ...o.specs.flare, size: [[0, 2.6 * rr], [1, 3.4 * rr]] },
+      sparks: { ...o.specs.sparks, speed: [(10 + 6 * rr) * .55, (22 + 12 * rr) * .55], size: [[0, .08 + .06 * rr], [1, 0]] },
+    };
+  }
+  function orbItems(o, items, floorFx) {
+    if (o.alpha <= .001) return;
+    const a = o.alpha, d = o.dissolve, pop = a ** .4;
+    const pulse = 1 + .05 * Math.sin(o.t * 23) + .04 * Math.sin(o.t * 6.3 + o.seed);
+    const r = o.radius * pulse;
+    // Bodenlicht (PointLight)
+    const lr = clamp(10 * o.radius, 8, 60) * .45, la = clamp(a * o.lb / 9) * (.85 + .15 * Math.sin(o.t * 31)) * .45;
+    floorFx.push(() => floorEllipse(o.pos, lr, [[0, `rgba(${o.main},${la})`], [.5, `rgba(${o.main},${la * .35})`], [1, `rgba(${o.main},0)`]]));
+    items.push({ d: depth(o.pos) + r * .6, f: () => {
+      const [x, y] = P(o.pos), Z = E.zoom;
+      ctx.globalCompositeOperation = 'lighter';
+      // ForceField-Schalen
+      const shells = [[2.25, o.accentA, .1]];
+      if (o.accentB) shells.push([2.1, o.accentB, .1]);
+      shells.push([1.9, o.main, 0]);
+      for (const [fac, col, tr] of shells) {
+        const R = fac * r * pop * (1 + .55 * d) * Z * .5, A = (1 - tr) * a;
+        const g = ctx.createRadialGradient(x, y, 0, x, y, R);
+        g.addColorStop(0, `rgba(${col},${A * .05})`); g.addColorStop(.7, `rgba(${col},${A * .14})`); g.addColorStop(.93, `rgba(${col},${A * .5})`); g.addColorStop(1, `rgba(${col},0)`);
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, R, 0, 7); ctx.fill();
+      }
+      // Halo
+      let R = 1.35 * r * pop * (1 - .9 * d) * Z * .5 * 1.6;
+      let g = ctx.createRadialGradient(x, y, 0, x, y, R);
+      g.addColorStop(0, `rgba(${o.main},${.5 * a})`); g.addColorStop(1, `rgba(${o.main},0)`);
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, R, 0, 7); ctx.fill();
+      // Neon-Kern
+      ctx.globalCompositeOperation = 'source-over';
+      R = Math.max(1, .9 * r * pop * (1 - .9 * d) * Z * .5);
+      g = ctx.createRadialGradient(x - R * .2, y - R * .2, 0, x, y, R);
+      g.addColorStop(0, `rgba(255,255,255,${a})`); g.addColorStop(.55, `rgba(${o.core},${a})`); g.addColorStop(1, `rgba(${o.main},${a})`);
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, R, 0, 7); ctx.fill();
+      // Orbiter mit Ribbon-Trails
+      ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+      for (const b of o.orbiters) {
+        const h = b.hist; if (h.length < 2) continue;
+        for (let i = 1; i < h.length; i++) {
+          const k = i / h.length, [x1, y1] = P(h[i - 1].p), [x2, y2] = P(h[i].p);
+          ctx.strokeStyle = `rgba(${k > .75 ? [255, 255, 255] : b.col},${k * a})`;
+          ctx.lineWidth = Math.max(1, .12 * o.radius * Z * k * 1.4);
+          ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+        }
+      }
+      ctx.globalCompositeOperation = 'source-over';
+    } });
+  }
+
+  /* Säulen */
+  function pillarItems(pl, items, floorFx) {
+    if (!pl.alive) return;
+    const p = pl.pos, h = pl.h, dark = mixc(pl.stone, [0, 0, 0], .3);
+    pushBox(items, [p[0], .5, p[2]], [4.4, 1, 4.4], dark);
+    pushBox(items, [p[0], 1.3, p[2]], [3.5, .6, 3.5], pl.stone, IDENT, { bias: .01 });
+    items.push({ d: depth([p[0], 1.6 + h / 2, p[2]]) + .9, f: () => {
+      drawCyl(p, 1.6, 1.6 + h, 1.3, pl.stone);
+      for (let i = 1; i <= 3; i++) { const y = 1.6 + h * i / 4; drawCyl(p, y - .125, y + .125, 1.425, dark); }
+    } });
+    pushBox(items, [p[0], 2 + h, p[2]], [3.7, .8, 3.7], dark, IDENT, { bias: 1.5 });
+    if (pl.crystal) {
+      const cp = [p[0], 3.4 + h, p[2]];
+      pushBox(items, cp, [.6, 1.4, .6], [115, 90, 255], IDENT, { neon: true, bias: 1.6 });
+      items.push({ d: depth(cp) + 2, f: () => {
+        const [x, y] = P(cp), R = 1.6 * E.zoom, g = ctx.createRadialGradient(x, y, 0, x, y, R);
+        g.addColorStop(0, 'rgba(120,100,255,.45)'); g.addColorStop(1, 'rgba(120,100,255,0)');
+        ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, R, 0, 7); ctx.fill(); ctx.globalCompositeOperation = 'source-over';
+      } });
+      floorFx.push(() => floorEllipse(p, 7, [[0, 'rgba(120,100,255,.12)'], [1, 'rgba(120,100,255,0)']]));
+    }
+  }
+
+  let S;
+  const anim = (dur, fn, done, real) => S.anims.push({ t: 0, dur, fn, done, real });
+  const fadeOrb = (o, target, dur) => { if (dur <= 0) { o.alpha = target; return; } const from = o.alpha; anim(dur, k => (o.alpha = lerp(from, target, easeOutCubic(k)))); };
+  const POSES = { charge: { r: [75, 38], l: [75, 38] }, merge: { r: [92, -14], l: [92, -14] }, launch: { r: [92, -6], l: [-15, -12] }, rest: { r: [0, 0], l: [0, 0] } };
+  const setPose = (name, dur) => {
+    const from = JSON.parse(JSON.stringify(E.char.pose)), to = POSES[name];
+    anim(dur, k => { const e = easeOutCubic(k); for (const s of ['r', 'l']) E.char.pose[s] = from[s].map((v, i) => lerp(v, to[s][i], e)); });
+  };
+  const MOODS = { idle: .05, charge: .4, release: .2 };
+  const setMood = (name, t) => { const from = E.ov.dark; anim(t, k => (E.ov.dark = lerp(from, MOODS[name], k)), null, true); };
+  const vignetteTo = (v, t) => { const from = E.ov.vig; anim(t, k => (E.ov.vig = lerp(from, v, k)), null, true); };
+  const addShake = a => (S.trauma = Math.min(1, S.trauma + a));
+  const impactFrame = (dur, str) => { E.ov.flash = .85 * str; E.ov.ca = str; if (dur > 0) S.hit = dur; };
+  const distortion = (pos, from, to, dur) => S.distort.push({ pos, from, to, dur, t: 0 });
+
+  function start() {
+    S = { T: 0, flags: {}, anims: [], hit: 0, trauma: 0, fovBase: 0, fovTarget: 0, fovKick: 0, debris: [], distort: [], trench: null,
+      trail: [], link: false, linkW: .3, arcs: [], arcT: 0, recoil: 0, recoilZ: 0, P: null, sparkAcc: 0, dustAcc: 0, env: {}, clock: 0 };
+    pillars.forEach(p => (p.alive = true));
+    orbs.forEach(o => { o.alpha = 0; o.dissolve = 0; o.pos = [0, -60, 0]; o.radius = o.base; o.orbiters.forEach(b => (b.hist = [])); });
+    Object.assign(E.char, { pos: [0, 0, 0], face: Math.PI, pose: { r: [0, 0], l: [0, 0] } });
+    E.ov = { dark: .05, vig: .85, flash: 0, ca: 0, speed: 0 };
+    E.parts = E.parts.filter(q => q.s === FX.ambDust || q.s === FX.fog);
+    if (!E.parts.length) { // Atmosphäre vorwärmen
+      for (let i = 0; i < 70; i++) { const q = { s: FX.ambDust, p: [rnd(-20, 20), rnd(0, 14), rnd(-60, 14)], v: mul(randUnit(), rnd(.1, .5)), age: rnd(0, 6), life: rnd(8, 12) }; E.parts.push(q); }
+      for (let i = 0; i < 10; i++) E.parts.push({ s: FX.fog, p: [rnd(-20, 20), 1.2, rnd(-60, 14)], v: [rnd(-.5, .5), 0, rnd(-.5, .5)], age: rnd(2, 8), life: rnd(10, 14) });
+    }
+    E.cam.t = [0, 3.2, -1.5]; E.cam.z = .8;
+  }
+
+  const T0 = .5, T1 = T0 + 1.25, T2 = T1 + .6, T3 = T2 + .12, T4 = T3 + .8, T5 = T4 + 1.15, T6 = T5 + .8, TEND = T6 + 2;
+
+  function update(dt) {
+    S.clock += dt;
+    if (S.hit > 0) { S.hit -= dt; E.timeScale = .03; } else E.timeScale = 1;
+    const sd = dt * E.timeScale;
+    S.T += sd;
+    const T = S.T, once = (k, c, fn) => { if (c && !S.flags[k]) { S.flags[k] = 1; fn(); } };
+    const root = add(E.char.pos, [0, 3, 0]);
+    const hand = (arm, side) => add(add(handPos(arm), [0, .45, 0]), add(mul(RIGHT, .25 * side), mul(FWD, .25)));
+
+    // Atmosphäre
+    S.env.d = (S.env.d || 0) + 45 * .35 * dt; while (S.env.d >= 1) { S.env.d--; spawn(FX.ambDust, [rnd(-20, 20), rnd(0, 14), rnd(-60, 14)], randUnit()); }
+    S.env.f = (S.env.f || 0) + 2 * dt; while (S.env.f >= 1) { S.env.f--; spawn(FX.fog, [rnd(-20, 20), 1.2, rnd(-60, 14)], spreadDir([180, 10])); }
+
+    /* 1. CHARGE */
+    once('charge', T >= T0, () => {
+      setMood('charge', .6); vignetteTo(1, .6); S.fovTarget = -7; setPose('charge', .35);
+      blue.radius = red.radius = .5; blue.pos = hand('l', -1); red.pos = hand('r', 1);
+      fadeOrb(blue, 1, .35); fadeOrb(red, 1, .35);
+    });
+    if (T >= T0 && T < T1) {
+      const a = (T - T0) / 1.25;
+      blue.radius = red.radius = lerp(.5, .8, easeOutCubic(a));
+      blue.pos = hand('l', -1); red.pos = hand('r', 1);
+      S.trauma = Math.max(S.trauma, .12 + .2 * a);
+      S.sparkAcc += sd; if (S.sparkAcc > .12) { S.sparkAcc = 0; blue.burst(4); red.burst(6); }
+    }
+    /* 2. MERGE */
+    once('merge', T >= T1, () => {
+      S.P = add(root, add(mul(FWD, 3.2), [0, 1.4, 0]));
+      S.sB = [...blue.pos]; S.sR = [...red.pos]; setPose('merge', .3); S.link = true;
+    });
+    if (T >= T1 && T < T2) {
+      const a = (T - T1) / .6, e = easeInOutCubic(a), ang = a * Math.PI * 3;
+      const off = mul(add(mul(RIGHT, Math.cos(ang)), mul(UP, Math.sin(ang))), 1.1 * Math.sin(Math.PI * e));
+      blue.pos = add(vlerp(S.sB, S.P, e), off); red.pos = sub(vlerp(S.sR, S.P, e), off);
+      S.trauma = Math.max(S.trauma, .25 + .3 * a); S.fovTarget = lerp(-7, -12, a); S.linkW = .15 + .35 * a;
+    }
+    /* 3. FUSION IMPACT */
+    once('impact', T >= T2, () => {
+      S.link = false; fadeOrb(blue, 0, 0); fadeOrb(red, 0, 0);
+      purple.pos = [...S.P]; purple.radius = .6; purple.dissolve = 0; purple.alpha = 1;
+      impactFrame(.12, 1); addShake(.6); S.fovKick += 9;
+      distortion(S.P, 1, 18, .55);
+      emitAt(FX.streaks, S.P, 70); emitAt(FX.embers, S.P, 30); emitAt(FX.flare, S.P, 2); purple.burst(40);
+      setMood('release', .4);
+    });
+    /* 4. GROW */
+    once('grow', T >= T3, () => emitAt(FX.implode, S.P, 2));
+    if (T >= T3 && T < T4) {
+      const a = (T - T3) / .8;
+      purple.radius = lerp(.6, 2, easeOutBack(a));
+      purple.pos = add(S.P, [0, Math.sin(a * Math.PI) * .25, 0]);
+      S.trauma = Math.max(S.trauma, .3);
+    }
+    once('pose-launch', T >= T3 + .45, () => setPose('launch', .2));
+    /* 5. LAUNCH */
+    once('launch', T >= T4, () => {
+      impactFrame(.07, .8); addShake(.85); S.fovKick += 18; E.ov.speed = 1;
+      const feet = [E.char.pos[0], .15, E.char.pos[2]];
+      emitAt(FX.shockBig, feet, 1); emitAt(FX.dust, feet, 25);
+      S.recoil = 10; S.trench = { dark: 1, glow: .85, start: [S.P[0], .06, S.P[2] - 2], end: [S.P[0], .06, S.P[2] - 2], w: 3 };
+      S.trailOn = true;
+    });
+    if (T >= T4 && T < T5) {
+      const a = (T - T4) / 1.15;
+      const dist = RANGE * (.65 * a + .35 * a * a), grow = easeOutCubic(clamp(a / .18));
+      purple.radius = lerp(2, RMAX, grow);
+      const pos = add(S.P, mul(FWD, dist)); pos[1] = lerp(S.P[1], RMAX * .55, grow);
+      purple.pos = pos;
+      S.trench.end = [pos[0], .06, pos[2]]; S.trench.w = purple.radius * 1.5;
+      for (const pl of pillars) {
+        if (!pl.alive) continue;
+        if (Math.hypot(pl.pos[0] - pos[0], pl.pos[2] - pos[2]) < purple.radius + PILLAR_R) { erase(pl, pos); addShake(.22); S.fovKick += 2; }
+      }
+      S.dustAcc += sd;
+      if (S.dustAcc > .03) {
+        S.dustAcc = 0;
+        const g = [pos[0], .2, pos[2]];
+        emitAt(FX.dust, add(g, mul(RIGHT, purple.radius * .8)), 2); emitAt(FX.dust, sub(g, mul(RIGHT, purple.radius * .8)), 2); emitAt(FX.embers, g, 4);
+      }
+      S.trauma = Math.max(S.trauma, .45 * (1 - a) + .15);
+      E.ov.speed = 1 - a * .6;
+    }
+    /* 6. DISSOLVE */
+    once('dissolve', T >= T5, () => {
+      const ep = [...purple.pos];
+      E.ov.speed = 0; S.trailOn = false;
+      distortion(ep, RMAX * 1.5, RMAX * 5, .75);
+      emitAt(FX.shockBig, [ep[0], .15, ep[2]], 1); emitAt(FX.streaks, ep, 60); emitAt(FX.smoke, ep, 18); emitAt(purple.specs.wisp, ep, 30);
+      impactFrame(0, .45); addShake(.4); S.fovKick += 6;
+      anim(.8, k => { purple.dissolve = k; purple.alpha = 1 - k ** 1.5; purple.radius = RMAX * (1 + .15 * k); }, () => { purple.alpha = 0; purple.dissolve = 0; });
+      const g0 = S.trench.glow; anim(2.5, k => (S.trench.glow = lerp(g0, 0, k)), null, true);
+      setMood('idle', 1.2); S.fovTarget = 0; vignetteTo(.85, 1); setPose('rest', .5);
+    });
+    if (T >= TEND) { start(); return; }
+
+    // Animationen
+    S.anims = S.anims.filter(an => { an.t += an.real ? dt : sd; const k = clamp(an.t / an.dur); an.fn(k); if (k >= 1) { an.done && an.done(); return false; } return true; });
+    // Rückstoß
+    if (S.recoil > .01) { E.char.pos = add(E.char.pos, mul(FWD, -S.recoil * sd)); S.recoil *= Math.exp(-sd * 6); }
+    // Orbs
+    orbs.forEach(o => orbUpdate(o, sd));
+    // Purple-Trail
+    if (S.trailOn) S.trail.push({ p: [...purple.pos], t: S.T, r: purple.radius });
+    S.trail = S.trail.filter(q => S.T - q.t < .4);
+    // Blitzbögen
+    S.arcT += sd;
+    if (S.arcT > .045) {
+      S.arcT = 0; const on = purple.alpha > .3 && purple.dissolve < .6, r = purple.radius;
+      S.arcs = [];
+      if (on) for (let i = 0; i < 5; i++) if (Math.random() < .7) S.arcs.push({ a0: mul(randUnit(), r * 1.05), a1: mul(randUnit(), r * 1.15), c: mul(randUnit(), r * rnd(.3, 1)), w: .04 + Math.random() * .06 * r, col: i % 2 ? C.blue : C.red });
+    }
+    // Debris
+    S.debris = S.debris.filter(d => {
+      d.age += sd;
+      d.v[1] -= 55 * sd; d.p = add(d.p, mul(d.v, sd));
+      if (d.p[1] < d.s[1] / 2) { d.p[1] = d.s[1] / 2; d.v[1] *= -.3; d.v[0] *= .7; d.v[2] *= .7; }
+      return d.age < d.delay + d.life;
+    });
+    S.distort = S.distort.filter(q => (q.t += sd) < q.dur);
+    // Kamera: Shake, FOV, Follow
+    S.trauma = Math.max(0, S.trauma - dt * 1.5);
+    const s = S.trauma * S.trauma;
+    E.sx = (Math.sin(S.clock * 61) * Math.cos(S.clock * 37 + 1.3)) * s * 22;
+    E.sy = (Math.sin(S.clock * 53 + 2.1) * Math.cos(S.clock * 29)) * s * 22;
+    S.fovKick *= Math.exp(-dt * 5.5);
+    S.fovBase += (S.fovTarget - S.fovBase) * (1 - Math.exp(-dt * 5));
+    const fov = 70 + S.fovBase + S.fovKick;
+    E.cam.mul = Math.tan(rad(35)) / Math.tan(rad(fov / 2));
+    let tgt = [0, 3.2, -1.5], z = .8;
+    if (T >= T4 - .1 && T < T6 + .4) { tgt = [0, 3, Math.min(-1.5, purple.alpha > .01 ? purple.pos[2] * .85 + 2 : S.trench ? S.trench.end[2] * .85 : -1.5)]; z = .45; }
+    const kk = 1 - Math.exp(-dt * 3.2);
+    E.cam.t = vlerp(E.cam.t, tgt, kk); E.cam.z = lerp(E.cam.z, z, kk);
+    // Overlay-Decay
+    E.ov.flash = Math.max(0, E.ov.flash - dt * 3.9);
+    E.ov.ca = Math.max(0, E.ov.ca - dt * 2.9);
+  }
+
+  function erase(pl, orbPos) {
+    pl.alive = false;
+    const center = add(pl.pos, [0, pl.h * .5, 0]);
+    emitAt(FX.streaks, center, 35); emitAt(FX.embers, center, 25); emitAt(FX.smoke, center, 6);
+    for (let i = 0; i < 22; i++) {
+      const s = .5 + Math.random() * 1.1, size = [s, s * (.6 + Math.random() * .8), s * (.6 + Math.random() * .6)];
+      const p = add(pl.pos, [(Math.random() - .5) * 2.4, 1 + Math.random() * pl.h, (Math.random() - .5) * 2.4]);
+      let away = sub(p, orbPos); away[1] = 0; const l = Math.hypot(...away) || 1; away = mul(away, 1 / l);
+      const v = add(add(mul(away, 16 + Math.random() * 20), mul(FWD, 28 + Math.random() * 30)), [0, 8 + Math.random() * 24, 0]);
+      S.debris.push({ p, v: mul(v, .42), s: size, col: pl.stone, age: 0, delay: .05 + Math.random() * .5, life: .9 + Math.random() });
+    }
+  }
+
+  function drawFloor() {
+    poly([[-22, -.02, -68], [22, -.02, -68], [22, -.02, 18], [-22, -.02, 18]].map(P), 'rgb(10,9,14)');
+    for (const t of tiles) poly([[t.x + .05, 0, t.z + .05], [t.x + 3.95, 0, t.z + .05], [t.x + 3.95, 0, t.z + 3.95], [t.x + .05, 0, t.z + 3.95]].map(P), `rgb(${t.col})`);
+  }
+
+  function collect(items, floorFx) {
+    // Trench
+    if (S.trench) {
+      const tr = S.trench, s0 = tr.start, e0 = tr.end, w = tr.w / 2;
+      if (e0[2] < s0[2]) floorFx.push(() => {
+        poly([[s0[0] - w, .03, s0[2]], [s0[0] + w, .03, s0[2]], [e0[0] + w, .03, e0[2]], [e0[0] - w, .03, e0[2]]].map(P), `rgba(12,8,18,${tr.dark})`);
+        ctx.globalCompositeOperation = 'lighter';
+        const gw = w * .3;
+        poly([[s0[0] - gw * 2, .04, s0[2]], [s0[0] + gw * 2, .04, s0[2]], [e0[0] + gw * 2, .04, e0[2]], [e0[0] - gw * 2, .04, e0[2]]].map(P), `rgba(160,70,255,${tr.glow * .25})`);
+        poly([[s0[0] - gw, .05, s0[2]], [s0[0] + gw, .05, s0[2]], [e0[0] + gw, .05, e0[2]], [e0[0] - gw, .05, e0[2]]].map(P), `rgba(190,120,255,${tr.glow})`);
+        ctx.globalCompositeOperation = 'source-over';
+      });
+    }
+    pillars.forEach(pl => pillarItems(pl, items, floorFx));
+    walls.forEach(w => pushBox(items, [w.c[0], w.h / 2, w.c[2]], [5.8, w.h, 3], w.col));
+    // Debris (Erosion: Stein -> lila Neon -> weg)
+    for (const d of S.debris) {
+      const a = clamp((d.age - d.delay) / d.life);
+      const glow = Math.min(1, a * 2.2);
+      const col = mixc(mixc(d.col, C.purple, glow), C.purpleCore, Math.max(0, a * 2 - 1));
+      const sc = Math.max(.05, 1 - a ** 1.6);
+      pushBox(items, d.p, mul(d.s, sc), col, IDENT, { neon: a > .3, alpha: 1 - a ** 3 });
+    }
+    orbs.forEach(o => orbItems(o, items, floorFx));
+    // Energie-Link blau <-> rot
+    if (S.link) {
+      const a0 = blue.pos, a1 = red.pos, mid = vlerp(a0, a1, .5), ctrl = add(mid, [rnd(-.8, .8), rnd(-.8, .8), rnd(-.8, .8)]);
+      items.push({ d: depth(mid) + 1, f: () => {
+        const [x0, y0] = P(a0), [x1, y1] = P(a1), [cx, cy] = P(ctrl);
+        const g = ctx.createLinearGradient(x0, y0, x1, y1);
+        g.addColorStop(0, `rgb(${C.blue})`); g.addColorStop(.5, `rgb(${C.purpleCore})`); g.addColorStop(1, `rgb(${C.red})`);
+        ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round'; ctx.strokeStyle = g;
+        for (const [wm, al] of [[3, .25], [1, 1]]) {
+          ctx.globalAlpha = al; ctx.lineWidth = Math.max(1, S.linkW * E.zoom * wm);
+          ctx.beginPath(); ctx.moveTo(x0, y0); ctx.quadraticCurveTo(cx, cy, x1, y1); ctx.stroke();
+        }
+        ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+      } });
+    }
+    // Blitzbögen um die lila Kugel
+    if (S.arcs.length && purple.alpha > .3) {
+      const c = purple.pos;
+      items.push({ d: depth(c) + purple.radius + .1, f: () => {
+        ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+        for (const ar of S.arcs) {
+          const [x0, y0] = P(add(c, ar.a0)), [x1, y1] = P(add(c, ar.a1)), [cx, cy] = P(add(c, ar.c));
+          for (const [wm, col, al] of [[3, ar.col, .4], [1, C.purpleCore, 1]]) {
+            ctx.strokeStyle = `rgba(${col},${al})`; ctx.lineWidth = Math.max(1, ar.w * E.zoom * wm);
+            ctx.beginPath(); ctx.moveTo(x0, y0); ctx.quadraticCurveTo(cx, cy, x1, y1); ctx.stroke();
+          }
+        }
+        ctx.globalCompositeOperation = 'source-over';
+      } });
+    }
+    // Ribbon-Trail der Projektil-Kugel
+    if (S.trail.length > 1) {
+      items.push({ d: depth(purple.pos) - .5, f: () => {
+        ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+        const tr = S.trail;
+        for (let i = 1; i < tr.length; i++) {
+          const k = i / tr.length, [x1, y1] = P(tr[i - 1].p), [x2, y2] = P(tr[i].p);
+          const col = k > .7 ? C.purpleCore : k > .3 ? C.purple : C.purpleDark;
+          ctx.strokeStyle = `rgba(${col},${.85 * k})`; ctx.lineWidth = Math.max(1, tr[i].r * 1.6 * E.zoom * (.3 + .7 * k) * .5);
+          ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+        }
+        ctx.globalCompositeOperation = 'source-over';
+      } });
+    }
+    // Glass-Distortion
+    for (const q of S.distort) {
+      const a = q.t / q.dur, R = lerp(q.from, q.to, easeOutCubic(a)) * .5 * E.zoom, A = 1 - lerp(.3, 1, a ** .8);
+      items.push({ d: depth(q.pos) + 3, f: () => {
+        const [x, y] = P(q.pos);
+        ctx.fillStyle = `rgba(210,190,255,${A * .08})`; ctx.strokeStyle = `rgba(225,210,255,${A * .5})`; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(x, y, R, 0, 7); ctx.fill(); ctx.stroke();
+      } });
+    }
+  }
+
+  return { start, update, drawFloor, collect, yaw: VIEW_YAW };
+})();
+
+add_({
+  id: 'purplefusion', name: 'Purple Fusion', desc: 'Blau + Rot verschmelzen – lila Kugel radiert alles aus', icon: 'orb', color: '#a046ff',
+  player: true, own: true, custom: PurpleFusion, codeId: 'code-purplefusion',
+  where: 'In Roblox Studio: <b>StarterPlayer › StarterPlayerScripts</b> › neues <b>LocalScript</b> › Code einfügen. Für die beste Optik <b>Lighting.Technology = Future</b>. Im Spiel: Taste <b>E</b> oder <b>CAST</b>-Button (R = Loop, T = Reset).',
+});
+// eigene Effekte nach vorne
+VFX.sort((a, b) => (b.own ? 1 : 0) - (a.own ? 1 : 0));
+
+/* ==================================================================
+   Simulation der einfachen Emitter-VFX
+   ================================================================== */
+const timers = {};
+function simpleSpawn(fx, e) {
+  const h = fx.hosts[e.host];
+  let p = [...h.pos], dir;
+  if (h.type === 'part' && h.shape === 'Sphere') { dir = randUnit(); p = add(p, mul(dir, h.size[0] / 2)); }
+  else { if (h.type === 'part') p = p.map((c, i) => c + rnd(-.5, .5) * h.size[i]); dir = spreadDir(e.spread); }
+  spawn(e, p, dir);
+}
+function simpleUpdate(fx, dt) {
+  for (const e of fx.emitters) {
+    if (e.burst) continue;
+    timers[e.v] = (timers[e.v] || 0) + e.rate * dt;
+    while (timers[e.v] >= 1) { timers[e.v]--; simpleSpawn(fx, e); }
+  }
+  if (fx.burstEvery) {
+    timers._b = (timers._b ?? fx.burstEvery - .3) + dt;
+    if (timers._b >= fx.burstEvery) { timers._b = 0; fx.emitters.filter(e => e.burst).forEach(e => { for (let i = 0; i < e.burst; i++) simpleSpawn(fx, e); }); }
+  }
+}
+
+/* ==================================================================
+   Render
+   ================================================================== */
 function render() {
   ctx.clearRect(0, 0, E.W, E.H);
-  floor();
-  const behind = [], front = [];
-  for (const q of E.parts) { const [rx, rz] = rot(q.p[0], q.p[2]); (E.showChar && rx + rz < -.5 ? behind : front).push(q); }
-  behind.forEach(drawParticle);
-  if (E.showChar) drawCharacter();
-  front.forEach(drawParticle);
+  E.zoom = E.base * E.cam.z * E.cam.mul;
+  const fx = current;
+  if (fx?.custom) fx.custom.drawFloor(); else defaultFloor();
+  const items = [], floorFx = [];
+  if (E.char.show) charItems(items, floorFx);
+  if (fx?.custom) fx.custom.collect(items, floorFx);
+  for (const q of E.parts) (q.s.flat ? floorFx.push(() => drawParticle(q)) : items.push({ d: depth(q.p), f: () => drawParticle(q) }));
+  floorFx.forEach(f => f());
+  items.sort((a, b) => a.d - b.d).forEach(i => i.f());
+  drawOverlay();
 }
 
 let drag = null;
@@ -472,16 +2317,24 @@ const ICON = {
   fire: '<path d="M12 22c4 0 7-3 7-7 0-4-3-6-4-10-2 2-2 4-2 5-1-2-3-3-4-6-1 4-4 7-4 11 0 4 3 7 7 7z"/>',
   spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>',
   heal: '<path d="M12 5v14M5 12h14"/>',
+  orb: '<circle cx="7" cy="12" r="3"/><circle cx="17" cy="12" r="3"/><path d="M10 12h4"/><circle cx="12" cy="12" r="10" opacity=".5"/>',
 };
 const PERSON = '<svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg>';
 let current = null, filter = 'all';
 
 function play(fx) {
   const switched = current !== fx;
-  current = fx; E.parts = [];
+  current = fx;
   for (const k in timers) delete timers[k];
-  E.showChar = fx.player;
-  if (fx.player && switched) E.drop = 0;
+  E.parts = []; E.timeScale = 1; E.sx = E.sy = 0;
+  E.char.show = fx.player;
+  if (fx.player && switched) E.char.drop = 0;
+  if (fx.custom) { fx.custom.start(); if (switched) E.userYaw = null; }
+  else {
+    Object.assign(E.char, { pos: [0, 0, 0], face: 0, pose: { r: [0, 0], l: [0, 0] } });
+    E.cam = { t: [0, 2.6, 0], z: 1, mul: 1 };
+    E.ov = { dark: 0, vig: 0, flash: 0, ca: 0, speed: 0 };
+  }
   $('#name').textContent = fx.name;
   $('#chip').style.display = fx.player ? '' : 'none';
   document.querySelectorAll('.card').forEach(c => c.classList.toggle('on', c.dataset.id === fx.id));
@@ -492,12 +2345,11 @@ function renderList() {
   $('#list').innerHTML = items.map(v => `
     <button class="card ${current === v ? 'on' : ''}" data-id="${v.id}" style="--c:${v.color}">
       <div class="thumb"><svg viewBox="0 0 24 24">${ICON[v.icon]}</svg></div>
-      ${v.player ? `<span class="tag">${PERSON}Spieler</span>` : ''}
+      <div class="tags">${v.own ? '<span class="tag own">Von dir</span>' : ''}${v.player ? `<span class="tag">${PERSON}Spieler</span>` : ''}</div>
       <div><h3>${v.name}</h3><p>${v.desc}</p></div>
     </button>`).join('') + `<div class="card soon">Weitere VFX<br>folgen bald</div>`;
   $('#count').textContent = `${VFX.length} Effekte`;
 }
-
 $('#list').addEventListener('click', e => {
   const card = e.target.closest('.card[data-id]'); if (!card) return;
   play(VFX.find(x => x.id === card.dataset.id));
@@ -509,21 +2361,22 @@ $('#bar').addEventListener('click', e => {
   document.querySelectorAll('.pill').forEach(p => p.classList.toggle('on', p === b));
   renderList();
 });
-$('#btnReplay').onclick = () => { if (current.player) E.drop = 0; play(current); };
+$('#btnReplay').onclick = () => { if (current.player) E.char.drop = 0; play(current); };
 $('#btnCode').onclick = () => openCode(current);
 
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 function hlLua(code) {
-  return code.replace(/(--[^\n]*)|("(?:\\.|[^"\\])*")|(\b\d+\.?\d*\b)|\b(local|function|end|if|then|else|while|not|do|return|true|false|nil)\b|\b(game|workspace|script|Instance|Vector3|Vector2|CFrame|Color3|ColorSequence|ColorSequenceKeypoint|NumberSequence|NumberSequenceKeypoint|NumberRange|Enum|task)\b|([^-"\w]+|\w+|-)/g,
-    (m, c, s, n, k, g) => c ? `<span class="c">${esc(m)}</span>` : s ? `<span class="s">${esc(m)}</span>` : n ? `<span class="n">${m}</span>` : k ? `<span class="k">${m}</span>` : g ? `<span class="g">${m}</span>` : esc(m));
+  return code.replace(/(--\[(=*)\[[\s\S]*?\]\2\]|--[^\n]*)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(\b\d+\.?\d*(?:e[+-]?\d+)?\b)|\b(local|function|end|if|then|else|elseif|for|in|do|while|repeat|until|return|and|or|not|break|continue|nil|true|false)\b|\b(game|workspace|script|Instance|Vector3|Vector2|CFrame|Color3|ColorSequence|ColorSequenceKeypoint|NumberSequence|NumberSequenceKeypoint|NumberRange|TweenInfo|UDim|UDim2|Enum|Random|task|math|table|ipairs|pairs|setmetatable|pcall|warn|print|tostring)\b|([^-"'\w]+|\w+|-)/g,
+    (m, c, _q, s, n, k, g) => c ? `<span class="c">${esc(m)}</span>` : s ? `<span class="s">${esc(m)}</span>` : n ? `<span class="n">${m}</span>` : k ? `<span class="k">${m}</span>` : g ? `<span class="g">${m}</span>` : esc(m));
 }
 function openCode(fx) {
-  const code = genCode(fx);
+  const code = fx.codeId ? document.getElementById(fx.codeId).textContent.replace(/^\n/, '') : genCode(fx);
   $('#sheetTitle').textContent = fx.name;
-  $('#where').innerHTML = fx.player
+  $('#where').innerHTML = fx.where || (fx.player
     ? 'In Roblox Studio: <b>StarterPlayer › StarterCharacterScripts</b> › neues <b>Script</b> › Code einfügen. Jeder Spieler bekommt den Effekt beim Spawnen.'
-    : 'In Roblox Studio: <b>ServerScriptService</b> › neues <b>Script</b> › Code einfügen. Position oben bei <b>ORIGIN</b> ändern.';
+    : 'In Roblox Studio: <b>ServerScriptService</b> › neues <b>Script</b> › Code einfügen. Position oben bei <b>ORIGIN</b> ändern.');
   $('#codeView').innerHTML = hlLua(code);
+  $('#codeView').scrollTop = 0;
   $('#btnCopy').textContent = 'Kopieren';
   $('#btnCopy').onclick = async () => {
     try { await navigator.clipboard.writeText(code); }
@@ -538,15 +2391,21 @@ let ty = null;
 $('#sheet').addEventListener('touchstart', e => (ty = e.touches[0].clientY), { passive: true });
 $('#sheet').addEventListener('touchend', e => { if (ty !== null && e.changedTouches[0].clientY - ty > 80 && $('#codeView').scrollTop === 0) closeCode(); ty = null; });
 
-/* Loop */
+/* ==================================================================
+   Loop
+   ================================================================== */
 let last = performance.now(), clock = 0;
 function frame(now) {
   const dt = Math.min(.05, (now - last) / 1000); last = now; clock += dt;
-  E.yaw = E.userYaw ?? (-0.5 + Math.sin(clock * .35) * .45);
-  if (current) {
-    if (E.showChar && E.drop < 1) E.drop = Math.min(1, E.drop + dt / .45);
-    else simulate(current, dt);
+  const fx = current;
+  if (fx) {
+    if (fx.custom) E.yaw = E.userYaw ?? (fx.custom.yaw + Math.sin(clock * .25) * .08);
+    else E.yaw = E.userYaw ?? (-0.5 + Math.sin(clock * .35) * .45);
+    if (E.char.show && E.char.drop < 1) E.char.drop = Math.min(1, E.char.drop + dt / .45);
+    if (fx.custom) fx.custom.update(dt);
+    else if (!E.char.show || E.char.drop >= 1) simpleUpdate(fx, dt);
   }
+  stepParticles(dt * E.timeScale);
   render();
   requestAnimationFrame(frame);
 }
