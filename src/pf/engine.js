@@ -56,7 +56,13 @@ export function evalCS(seq, t, out) {
 }
 
 /* ================= ZEIT-SYSTEM ================= */
-export const T = { timeScale: 1, updaters: new Set(), waits: [], delays: [], tweens: new Map(), clock: 0 };
+// Jede Szene hat ihren eigenen Zeit-/Emitter-Kontext (mehrere Previews auf einer Seite)
+export const newCtx = () => ({ timeScale: 1, updaters: new Set(), waits: [], delays: [], tweens: new Map(), clock: 0, hb: [], emitters: [] });
+export let T = newCtx();
+export let allEmitters = T.emitters;
+export function useCtx(c) { T = c; allEmitters = c.emitters; }
+// RunService.Heartbeat:Wait() * timeScale
+export const heartbeat = () => new Promise(res => T.hb.push(res));
 export const addUpdater = fn => T.updaters.add(fn);
 export function animate(duration, step, onDone) {
   let t = 0;
@@ -104,6 +110,7 @@ export function stepTime(rawDt) {
     w.left -= rawDt * T.timeScale;
     if (w.left <= 0) { T.waits.splice(i, 1); w.res(); }
   }
+  if (T.hb.length) { const l = T.hb; T.hb = []; for (const r of l) r(rawDt * T.timeScale); }
   for (let i = T.delays.length - 1; i >= 0; i--) {
     const d = T.delays[i];
     d.left -= rawDt;
@@ -120,7 +127,6 @@ export function stepTime(rawDt) {
 }
 
 /* ================= PARTIKEL ================= */
-export const allEmitters = [];
 const DEF = {
   Enabled: true, Rate: 20, Lifetime: NR(5, 10), Speed: NR(5), SpreadAngle: [0, 0], Drag: 0, Acceleration: new V3(),
   Size: ns([[0, 1], [1, 1]]), Transparency: ns([[0, 0], [1, 0]]), Color: null, LightEmission: 0, LightInfluence: 0,
@@ -221,7 +227,7 @@ export function createParticleRenderer(atlasTex, regions, scene, env) {
     const m = camera.matrixWorld.elements;
     cR.set(m[0], m[1], m[2]); cU.set(m[4], m[5], m[6]); cF.set(-m[8], -m[9], -m[10]);
     list.length = 0;
-    for (const e of allEmitters) for (const q of e.parts) {
+    for (const e of allEmitters) if (!e.hidden) for (const q of e.parts) {
       q.depth = (q.p.x - camP.x) * cF.x + (q.p.y - camP.y) * cF.y + (q.p.z - camP.z) * cF.z - e.ZOffset;
       if (q.depth < 0.05) continue;
       q.e = e; list.push(q);

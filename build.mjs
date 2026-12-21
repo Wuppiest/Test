@@ -5,7 +5,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 const out = await build({ entryPoints: ['src/pf3d.js'], bundle: true, minify: true, format: 'iife', globalName: 'PF3D', write: false, target: 'es2020', legalComments: 'none' });
 let js = out.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 const lua = readFileSync('vfx/PurpleFusion_VFX.client.lua', 'utf8');
-if (/<\/script/i.test(lua)) throw new Error('Lua enthält </script');
+const lua2 = readFileSync('vfx/UnlimitedVoid_Domain_VFX.client.lua', 'utf8');
+for (const l of [lua, lua2]) if (/<\/script/i.test(l)) throw new Error('Lua enthält </script');
 
 let html = readFileSync('luau-studio.html', 'utf8');
 const swap = (a, b, body) => {
@@ -14,6 +15,7 @@ const swap = (a, b, body) => {
   html = html.slice(0, i + a.length) + body + html.slice(j);
 };
 swap('<script type="text/plain" id="code-purplefusion">', '</script><!--/LUA-->', '\n' + lua);
+swap('<script type="text/plain" id="code-unlimitedvoid">', '</script><!--/LUA2-->', '\n' + lua2);
 swap('<script id="pf3d-bundle">', '</script><!--/PF3D-->', '\n' + js + '\n');
 writeFileSync('luau-studio.html', html);
 console.log('ok', (html.length / 1024).toFixed(0) + ' KB');

@@ -24,15 +24,16 @@ export function bake(w, h, fn) {
   return cv;
 }
 
-export async function generateTextures(status) {
+export async function generateTextures(status, only) {
   const IMG = {};
+  const want = k => !only || only.includes(k);
   status('Texturen: Glow / Streak / Flare ...'); await tick();
-  IMG.glow = bake(128, 128, (u, v) => {
+  if (want('glow')) IMG.glow = bake(128, 128, (u, v) => {
     const d = Math.sqrt((u - 0.5) ** 2 + (v - 0.5) ** 2) * 2;
     const a = clamp(1 - d, 0, 1);
     return [1, 1, 1, a * a * (0.55 + 0.45 * a)];
   });
-  IMG.streak = bake(64, 256, (u, v) => {
+  if (want('streak')) IMG.streak = bake(64, 256, (u, v) => {
     const dx = (u - 0.5) * 2, dy = (v - 0.5) * 2;
     const l = clamp(1 - Math.abs(dy), 0, 1) ** 1.3;
     const core = Math.exp(-dx * dx * 220) * l;
@@ -40,7 +41,7 @@ export async function generateTextures(status) {
     const c = 0.78 + 0.22 * core;
     return [c, c, c, a];
   });
-  IMG.star = bake(128, 128, (u, v) => {
+  if (want('star')) IMG.star = bake(128, 128, (u, v) => {
     const dx = (u - 0.5) * 2, dy = (v - 0.5) * 2;
     const d = Math.sqrt(dx * dx + dy * dy);
     const g = clamp(1 - d, 0, 1) ** 3;
@@ -51,7 +52,7 @@ export async function generateTextures(status) {
   });
 
   status('Texturen: Domain-Warp-Rauch ...'); await tick();
-  IMG.wisp = bake(256, 256, (u, v) => {
+  if (want('wisp')) IMG.wisp = bake(256, 256, (u, v) => {
     const d = Math.sqrt((u - 0.5) ** 2 + (v - 0.5) ** 2) * 2;
     const m = clamp(1 - d, 0, 1) ** 1.2;
     const n = cloud(u, v, 1.7);
@@ -61,7 +62,7 @@ export async function generateTextures(status) {
   });
 
   status('Texturen: Erosions-Flipbook (16 Frames) ...'); await tick();
-  IMG.erode = bake(256, 256, (_u, _v, x, y) => {
+  if (want('erode')) IMG.erode = bake(256, 256, (_u, _v, x, y) => {
     const f = Math.floor(y / 64) * 4 + Math.floor(x / 64);
     const t = f / 15;
     const lu = (x % 64 + 0.5) / 64, lv = (y % 64 + 0.5) / 64;
@@ -79,7 +80,7 @@ export async function generateTextures(status) {
   });
 
   status('Texturen: Shockwave-Ring ...'); await tick();
-  IMG.ring = bake(256, 256, (u, v) => {
+  if (want('ring')) IMG.ring = bake(256, 256, (u, v) => {
     const dx = (u - 0.5) * 2, dy = (v - 0.5) * 2;
     const d = Math.sqrt(dx * dx + dy * dy);
     const ang = Math.atan2(dy, dx);
@@ -90,14 +91,14 @@ export async function generateTextures(status) {
   });
 
   status('Texturen: Elektro / Flow-Ribbons ...'); await tick();
-  IMG.electric = bake(256, 64, (u, v) => {
+  if (want('electric')) IMG.electric = bake(256, 64, (u, v) => {
     const o1 = fbmTileU(u, 0, 1.6, 1, 11, 4) * 0.55;
     const o2 = fbmTileU(u, 0, 3.4, 1, 23, 3) * 0.42;
     const d1 = Math.abs(v - 0.5 - o1), d2 = Math.abs(v - 0.5 - o2);
     const a = Math.exp(-((d1 / 0.028) ** 2)) + 0.35 * Math.exp(-((d1 / 0.12) ** 2)) + 0.55 * Math.exp(-((d2 / 0.018) ** 2));
     return [1, 1, 1, clamp(a, 0, 1)];
   });
-  IMG.flow = bake(256, 64, (u, v) => {
+  if (want('flow')) IMG.flow = bake(256, 64, (u, v) => {
     const n = fbmTileU(u, v, 1.2, 5, 31, 4) * 1.7 + 0.5;
     const edge = Math.sin(Math.PI * v) ** 0.8;
     const c = 0.72 + 0.28 * n;
@@ -105,7 +106,7 @@ export async function generateTextures(status) {
   });
 
   status('Texturen: Plasma-Pattern ...'); await tick();
-  IMG.plasma = bake(256, 256, (u, v) => {
+  if (want('plasma')) IMG.plasma = bake(256, 256, (u, v) => {
     const w = fbmTileU(u, v, 1.5, 3, 41, 3);
     const n = fbmTileU(u + w * 0.15, v + w * 0.3, 2.5, 6, 47, 4);
     const ridge = clamp(1 - Math.abs(n * 2.3), 0, 1) ** 4;
@@ -114,7 +115,7 @@ export async function generateTextures(status) {
   });
 
   status('Texturen: Stein-Albedo ...'); await tick();
-  IMG.stone = bake(256, 256, (u, v) => {
+  if (want('stone')) IMG.stone = bake(256, 256, (u, v) => {
     const base = (x, y) => [fbm3(x * 6, y * 6, 3.1, 4), clamp(1 - Math.abs(fbm3(x * 4 + 9, y * 4, 8.7, 3) * 2.4), 0, 1) ** 10];
     const [n1, r1] = base(u, v), [n2, r2] = base(u - 1, v), [n3, r3] = base(u, v - 1), [n4, r4] = base(u - 1, v - 1);
     const w1 = (1 - u) * (1 - v), w2 = u * (1 - v), w3 = (1 - u) * v, w4 = u * v;
@@ -126,27 +127,27 @@ export async function generateTextures(status) {
   });
 
   status('Texturen: Scorch / Glow / Screen ...'); await tick();
-  IMG.scorch = bake(128, 256, (u, v) => {
+  if (want('scorch')) IMG.scorch = bake(128, 256, (u, v) => {
     const n = fbmTileU(v, u, 2, 4, 61, 4);
     const e = 1 - Math.abs(u - 0.5) * 2;
     const a = smooth(0.0, 0.5, e + n * 0.6);
     const c = 0.06 + 0.08 * (n + 0.5);
     return [c * 0.9, c * 0.8, c * 1.15, a * 0.95];
   });
-  IMG.trenchGlow = bake(128, 256, (u, v) => {
+  if (want('trenchGlow')) IMG.trenchGlow = bake(128, 256, (u, v) => {
     const n = fbmTileU(v, u, 3, 3, 71, 3) * 1.6 + 0.5;
     const x = u - 0.5 + (n - 0.5) * 0.08;
     const a = Math.exp(-((x / 0.07) ** 2)) * (0.55 + 0.45 * n) + Math.exp(-((x / 0.22) ** 2)) * 0.28;
     return [1, 1, 1, clamp(a, 0, 1)];
   });
   const grng = Random(5);
-  IMG.grain = bake(128, 128, () => { const g = grng.NextNumber(); return [g, g, g, 1]; });
-  IMG.vignette = bake(256, 256, (u, v) => {
+  if (want('grain')) IMG.grain = bake(128, 128, () => { const g = grng.NextNumber(); return [g, g, g, 1]; });
+  if (want('vignette')) IMG.vignette = bake(256, 256, (u, v) => {
     const dx = (u - 0.5) * 2, dy = (v - 0.5) * 2;
     const d = Math.sqrt(dx * dx * 0.85 + dy * dy);
     return [0, 0, 0, smooth(0.55, 1.4, d) ** 1.15];
   });
-  IMG.edge = bake(256, 256, (u, v) => {
+  if (want('edge')) IMG.edge = bake(256, 256, (u, v) => {
     const dx = (u - 0.5) * 2, dy = (v - 0.5) * 2;
     return [1, 1, 1, smooth(0.75, 1.38, Math.sqrt(dx * dx + dy * dy))];
   });

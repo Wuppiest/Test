@@ -9,7 +9,7 @@ import { noise, fbm3, smooth, clamp, Random } from './noise.js';
 import { generateTextures } from './textures.js';
 import {
   V3, lerp, rad, rnd, easeOutCubic, easeInOutCubic, easeOutBack, randUnit, basis, rgb, lerpC, lin, ns, cs, NR, evalNS,
-  T, addUpdater, animate, scaledWait, delay, wait, tween, stepTime, allEmitters, Emitter, createParticleRenderer,
+  T, newCtx, useCtx, addUpdater, animate, scaledWait, delay, wait, tween, stepTime, allEmitters, Emitter, createParticleRenderer,
   Beam, Trail, createRibbonRenderer,
 } from './engine.js';
 
@@ -29,6 +29,8 @@ const LIGHT_K = 7;
 const NEON_GAIN = 2.0;
 
 export function create(container) {
+  const ctx = newCtx();
+  useCtx(ctx);
   /* ---------------- DOM ---------------- */
   const glCanvas = document.createElement('canvas');
   const ovCanvas = document.createElement('canvas');
@@ -1584,8 +1586,9 @@ export function create(container) {
 
   async function init() {
     const status = s => { S.loadText = s; };
-    const tick = () => new Promise(r => setTimeout(r, 0));
+    const tick = () => new Promise(r => setTimeout(r, 0)).then(() => useCtx(ctx));
     IMG = await generateTextures(status);
+    useCtx(ctx);
     TEX.stone = dataTex(IMG.stone, true, true);
     TEX.plasma = dataTex(IMG.plasma, true, false);
     TEX.electric = dataTex(IMG.electric, true, false); TEX.electric.wrapT = THREE.ClampToEdgeWrapping;
@@ -1672,6 +1675,7 @@ export function create(container) {
     if (next !== pr) { pr = next; renderer.setPixelRatio(pr); W = 0; }
   }
   function frame(rawDt, skipRender) {
+    useCtx(ctx);
     if (!skipRender && S.ready && !S.noAdapt) adapt(rawDt);
     resize();
     if (!S.ready) { stepTime(rawDt); drawOverlay(); return; }
@@ -1703,7 +1707,7 @@ export function create(container) {
     frame,
     // Debug/Test: Simulation deterministisch vorspulen
     async advance(sec, step = 1 / 30) { const n = Math.round(sec / step); for (let i = 0; i < n; i++) { frame(step, i < n - 1); for (let k = 0; k < 6; k++) await null; } },
-    cast: () => { if (!S.casting) cast(); },
+    cast: () => { useCtx(ctx); if (!S.casting) cast(); },
     get ready() { return S.ready; }, set noAdapt(v) { S.noAdapt = v; }, get casting() { return S.casting; },
     setLoop: v => { S.autoLoop = v; },
   };
