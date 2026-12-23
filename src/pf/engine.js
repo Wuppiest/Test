@@ -250,13 +250,13 @@ export function createParticleRenderer(atlasTex, regions, scene, env) {
       const pa = alpha, ao = alpha * (1 - LE);
       // Orientierung
       let w = size / 2, hgt = size / 2;
-      if (e.Squash) { const s = 1 + evalNS(e.Squash, t); hgt *= s; w /= s; }
+      if (e.Squash) { const sq = evalNS(e.Squash, t), s = 1 + Math.abs(sq); if (sq >= 0) { hgt *= s; w /= s; } else { w *= s; hgt /= s; } }
       c.copy(q.p).addScaledVector(cF, -e.ZOffset);
       if (e.Orientation === 'VelocityParallel') {
         vv.copy(q.v).addScaledVector(cF, -q.v.dot(cF));
         if (vv.lengthSq() < 1e-8) vv.copy(cU);
-        U.copy(vv).normalize();
-        R.crossVectors(U, cF).normalize();
+        if (e.AlongWidth) { R.copy(vv).normalize(); U.crossVectors(cF, R).normalize(); }
+        else { U.copy(vv).normalize(); R.crossVectors(U, cF).normalize(); }
       } else if (e.Orientation === 'VelocityPerpendicular') {
         const nrm = q.v.lengthSq() > 1e-10 ? q.v.clone().normalize() : new V3(0, 1, 0);
         const [bu, bv] = basis(nrm);
@@ -344,7 +344,7 @@ export function createRibbonRenderer(tex, scene) {
   const tc = new THREE.Color();
   const camP = new V3();
   function begin(camera) { nv = 0; ni = 0; camera.getWorldPosition(camP); }
-  function strip(points, widths, us, colors, alphas, fallbackSide) {
+  function strip(points, widths, us, colors, alphas, fallbackSide, le = 1) {
     // points: V3[], widths: half-width scalar or explicit side vectors
     const n = points.length;
     if (n < 2 || nv + n * 2 > MAXV) return;
@@ -361,7 +361,7 @@ export function createRibbonRenderer(tex, scene) {
       pos[o + 3] = p.x - side.x; pos[o + 4] = p.y - side.y; pos[o + 5] = p.z - side.z;
       uv[nv * 2] = us[i]; uv[nv * 2 + 1] = 0; uv[nv * 2 + 2] = us[i]; uv[nv * 2 + 3] = 1;
       const c = colors[i], a = alphas[i];
-      for (let j = 0; j < 2; j++) { const k = (nv + j) * 4; col[k] = c.r * a; col[k + 1] = c.g * a; col[k + 2] = c.b * a; col[k + 3] = 0; }
+      for (let j = 0; j < 2; j++) { const k = (nv + j) * 4; col[k] = c.r * a; col[k + 1] = c.g * a; col[k + 2] = c.b * a; col[k + 3] = a * (1 - le); }
       nv += 2;
     }
     for (let i = 0; i < n - 1; i++) {
@@ -383,7 +383,7 @@ export function createRibbonRenderer(tex, scene) {
       evalCS(bm.Color, t, tc); const f = 1 - fogAt(p.distanceTo(camP));
       cols.push(tc.clone().multiplyScalar(bm.Brightness * f)); as.push(1 - clamp(evalNS(bm.Transparency, t), 0, 1));
     }
-    strip(pts, ws, us, cols, as);
+    strip(pts, ws, us, cols, as, null, bm.LightEmission);
   }
   function trail(tr, now, fogAt) {
     const n = tr.pts.length;
